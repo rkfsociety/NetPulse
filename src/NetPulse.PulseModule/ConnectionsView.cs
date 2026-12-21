@@ -101,11 +101,16 @@ internal sealed class ConnectionsView : UserControl
 
     public void Update(ConnectionInfo[] snapshot)
     {
-        var ordered = snapshot.OrderBy(c => c.Pid).ThenBy(c => c.Protocol, StringComparer.Ordinal)
-            .ThenBy(c => c.Local, StringComparer.Ordinal).ThenBy(c => c.Remote, StringComparer.Ordinal)
-            .ThenBy(c => c.State, StringComparer.Ordinal).ToArray();
-        if (_snapshot.SequenceEqual(ordered)) return;
-        _snapshot = ordered;
+        if (_snapshot.SequenceEqual(snapshot)) return;
+        // Windows may return the same sockets in a different order. Avoid
+        // allocating sets for the common case of a changed socket in place.
+        if (snapshot.Length == _snapshot.Length && snapshot.Length > 0 &&
+            snapshot[0] != _snapshot[0] && snapshot[^1] != _snapshot[^1])
+        {
+            var next = snapshot.ToHashSet();
+            if (next.Count == snapshot.Length && next.SetEquals(_snapshot)) return;
+        }
+        _snapshot = snapshot;
         Render();
     }
 
@@ -136,9 +141,14 @@ internal sealed class ConnectionsView : UserControl
         var remote = ConnectionEndpoint.Parse(c.Remote);
         var grid = Columns();
         var app = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        var icon = ApplicationIcons.Get(c.Path);
-        if (icon is not null) app.Children.Add(new Image { Source = icon, Width = 16, Height = 16 });
-        else app.Children.Add(new TextBlock { Text = "▣", Foreground = Muted, Width = 16 });
+        var icon = new Image { Width = 16, Height = 16 };
+        var fallback = new TextBlock { Text = "▣", Foreground = Muted, Width = 16 };
+        var iconSlot = new Grid { Width = 16, Height = 16 };
+        iconSlot.Children.Add(fallback);
+        iconSlot.Children.Add(icon);
+        icon.PropertyChanged += (_, e) => { if (e.Property == Image.SourceProperty) fallback.IsVisible = icon.Source is null; };
+        ApplicationIcons.Attach(icon, c.Path);
+        app.Children.Add(iconSlot);
         var name = Cell(ApplicationName(c));
         name.Margin = new Thickness(0);
         app.Children.Add(name);
@@ -158,7 +168,9 @@ internal sealed class ConnectionsView : UserControl
 
     private void Render()
     {
-        var local = _snapshot.Select(c => ConnectionEndpoint.Parse(c.Local).Address).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var local = _hideLocal.IsChecked == true
+            ? _snapshot.Select(c => ConnectionEndpoint.Parse(c.Local).Address).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rows = _snapshot.Where(c => ConnectionDisplay.Matches(c, _search.Text ?? "") &&
             (_hideLocal.IsChecked != true || !ConnectionDisplay.IsLocal(ConnectionEndpoint.Parse(c.Remote), local)));
         IOrderedEnumerable<ConnectionInfo> Order(IEnumerable<ConnectionInfo> source)
@@ -198,6 +210,13 @@ internal sealed class ConnectionsView : UserControl
             _rows.ReplaceAll(display);
             if (offset is not null && position is { } saved)
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => offset.Offset = saved, Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+        else if (_rows.Count == display.Count)
+        {
+            // Replacing a changed row avoids remove/insert notifications and
+            // keeps the other realized containers in place.
+            for (int i = 0; i < display.Count; i++)
+                if (_rows[i] != display[i]) _rows[i] = display[i];
         }
         else ConnectionDisplay.Reconcile(_rows, display, _rows.Move);
         _list.IsVisible = sorted.Length > 0;
