@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ApplicationIcon>Assets/NetPulse.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Assets/NetPulse.ico" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
+    <PackageReference Include="PCPulse.Contracts" Version="1.0.0" />
+    <ProjectReference Include="../NetPulse.PulseModule/NetPulse.PulseModule.csproj" />
+  </ItemGroup>
+  <Target Name="CopyDevelopmentHelper" AfterTargets="Build" Condition="'$(RuntimeIdentifier)' == '' and '$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="../NetPulse.Helper/NetPulse.Helper.csproj" Targets="Restore"
+             Condition="!Exists('../NetPulse.Helper/obj/project.assets.json')" Properties="Configuration=$(Configuration)" />
+    <MSBuild Projects="../NetPulse.Helper/NetPulse.Helper.csproj" Targets="Build" Properties="Configuration=$(Configuration)" />
+    <ItemGroup>
+      <HelperFiles Include="../NetPulse.Helper/bin/$(Configuration)/net10.0-windows/win-x64/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(HelperFiles)" DestinationFolder="$(OutDir)helper" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

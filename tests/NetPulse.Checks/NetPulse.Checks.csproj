@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/NetPulse.Core/NetPulse.Core.csproj" />
+    <ProjectReference Include="../../src/NetPulse.Helper/NetPulse.Helper.csproj" />
+    <ProjectReference Include="../../src/NetPulse.PulseModule/NetPulse.PulseModule.csproj" />
+    <PackageReference Include="PCPulse.Contracts" Version="1.0.0" />
+    <None Include="../../src/NetPulse.PulseModule/module.json" Link="module.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

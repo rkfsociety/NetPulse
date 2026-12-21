@@ -1,0 +1,265 @@
+using System.Globalization;
+using System.Net.NetworkInformation;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Threading;
+using NetPulse.Core;
+
+namespace NetPulse.PulseModule;
+
+public sealed class NetPulseView : UserControl, IAsyncDisposable
+{
+    private readonly TrafficClient _client = new();
+    private readonly TrafficHistory _history;
+    private readonly Func<string, Task> _launch;
+    private readonly Func<TrafficSettings, Task> _save;
+    private readonly Action<bool>? _autostart;
+    private readonly TextBlock _status = new() { Text = "Мониторинг остановлен", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+    private readonly TextBlock _rates = new() { FontSize = 22 };
+    private readonly TrafficGraph _graph = new() { Height = 140 };
+    private readonly ListBox _processes = new() { MaxHeight = 300 };
+    private readonly ListBox _connections = new() { MaxHeight = 450 };
+    private readonly ListBox _historyList = new() { MaxHeight = 450 };
+    private readonly ListBox _rules = new() { MaxHeight = 240 };
+    private readonly TextBlock _adapters = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+    private readonly TextBlock _latency = new() { Text = "Проверка не запущена" };
+    private readonly ComboBox _mode = new() { ItemsSource = new[] { "Автоматический", "Игровой", "Рабочий", "Загрузка", "Экономный", "Пользовательский" } };
+    private readonly ComboBox _priority = new() { ItemsSource = new[] { "Низкий", "Обычный", "Высокий" }, SelectedIndex = 1 };
+    private readonly ComboBox _period = new() { ItemsSource = new[] { "Текущий час (UTC)", "Сутки (UTC)", "Неделя (UTC)", "Месяц (UTC)" }, SelectedIndex = 0 };
+    private readonly TextBox _globalDown = new() { PlaceholderText = "Без ограничения" };
+    private readonly TextBox _globalUp = new() { PlaceholderText = "Без ограничения" };
+    private readonly TextBox _path = new() { PlaceholderText = "Полный путь к .exe" };
+    private readonly TextBox _down = new() { PlaceholderText = "Без ограничения" };
+    private readonly TextBox _up = new() { PlaceholderText = "Без ограничения" };
+    private readonly TextBox _host = new() { PlaceholderText = "IP или имя узла для ICMP" };
+    private readonly CheckBox _block = new() { Content = "Блокировать доступ" };
+    private readonly CheckBox _auto = new() { Content = "Запускать NetPulse при входе в Windows (сохраните настройки)" };
+    private readonly Button _start = new() { Content = "Запустить мониторинг" };
+    private TrafficSettings _settings;
+    private TrafficSnapshot? _previous;
+    private CancellationTokenSource? _probeStop;
+    private readonly Button _probeButton;
+    private DateTimeOffset _lastSave;
+
+    public event Action<TrafficSnapshot>? SnapshotReceived;
+
+    public async Task StartMonitoringAsync()
+    {
+        if (_client.Running) return;
+        _status.Text = "Ожидание подтверждения администратора…";
+        await _client.StartAsync(_settings, _launch);
+        _start.Content = "Остановить мониторинг";
+        _status.Text = "Мониторинг запущен";
+        if (_probeStop is null && !string.IsNullOrWhiteSpace(_host.Text)) _ = Guard(ProbeAsync);
+    }
+
+    public NetPulseView(TrafficSettings settings, string dataDirectory, Func<string, Task> launch,
+        Func<TrafficSettings, Task> save, Action<bool>? autostart = null, Func<Task<Uri?>>? checkUpdates = null,
+        Action<Uri>? openRelease = null)
+    {
+        _settings = settings;
+        _launch = launch;
+        _save = save;
+        _autostart = autostart;
+        _history = new TrafficHistory(Path.Combine(dataDirectory, "history.json"));
+        _client.Snapshot += s => Dispatcher.UIThread.Post(() => Receive(s));
+        _probeButton = Button("Начать проверку", ProbeAsync);
+        _host.Text = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().GatewayAddresses)
+            .Select(g => g.Address.ToString()).FirstOrDefault() ?? "";
+        _start.Click += async (_, _) => await Guard(async () =>
+        {
+            if (_client.Running) { await StopAsync(); return; }
+            await StartMonitoringAsync();
+        });
+        var pages = new List<TabItem>
+        {
+                Tab("Обзор", Stack(_rates, _graph, Label("Последние 60 секунд · синий — входящий, зелёный — исходящий"), Label("Процессы и накопленный трафик"), _processes, Label("Адаптеры"), _adapters)),
+                Tab("Соединения", _connections),
+                Tab("История", Stack(_period, _historyList)),
+                Tab("Задержка", Stack(Label("Узел для ICMP"), _host, _probeButton, _latency)),
+                Tab("Правила", Stack(Label("Режим"), _mode, Label("Общий предел входящего трафика, КиБ/с"), _globalDown,
+                    Label("Общий предел исходящего трафика, КиБ/с"), _globalUp, Label("Приложение"), _path,
+                    Label("Входящий предел, КиБ/с"), _down, Label("Исходящий предел, КиБ/с"), _up,
+                    _priority, _block, Button("Добавить или заменить правило", AddRuleAsync),
+                    _rules, Button("Удалить выбранное правило", RemoveRuleAsync), Button("Сохранить настройки", SaveAsync)))
+        };
+        if (checkUpdates is not null && openRelease is not null)
+        {
+            Uri? release = null;
+            var open = Button("Открыть страницу релиза", () => { if (release is not null) openRelease(release); return Task.CompletedTask; });
+            open.IsEnabled = false;
+            pages.Add(Tab("О программе", Stack(Label("NetPulse 0.1.0"), Button("Проверить обновления", async () =>
+            {
+                release = await checkUpdates();
+                open.IsEnabled = release is not null;
+                _status.Text = release is null ? "Новая версия не найдена" : "Доступна новая версия";
+            }), open)));
+        }
+        var tabs = new TabControl { ItemsSource = pages };
+        _period.SelectionChanged += (_, _) => RenderHistory();
+        _mode.SelectedIndex = (int)settings.Mode;
+        _globalDown.Text = FormatRate(settings.DownloadBytesPerSecond);
+        _globalUp.Text = FormatRate(settings.UploadBytesPerSecond);
+        _auto.IsChecked = settings.Autostart;
+        RenderRules();
+        RenderHistory();
+        var root = Stack(new TextBlock { Text = "NetPulse", FontSize = 30, FontWeight = Avalonia.Media.FontWeight.SemiBold },
+            _start, _status, tabs);
+        if (autostart is not null) root.Children.Add(_auto);
+        Content = new ScrollViewer { Content = root, Padding = new Thickness(20) };
+    }
+
+    private static TextBlock Label(string text) => new() { Text = text };
+    private static StackPanel Stack(params Control[] controls)
+    {
+        var panel = new StackPanel { Spacing = 8 };
+        foreach (var control in controls) panel.Children.Add(control);
+        return panel;
+    }
+    private static TabItem Tab(string title, Control content) => new() { Header = title, Content = content };
+    private Button Button(string text, Func<Task> action)
+    {
+        var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Left };
+        button.Click += async (_, _) => await Guard(action);
+        return button;
+    }
+    private async Task Guard(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) { _status.Text = ex.Message; }
+    }
+    private static string? FormatRate(long? rate) => rate is null ? "" : (rate.Value / 1024).ToString(CultureInfo.InvariantCulture);
+    private static long? ParseRate(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value) || value < 1 || value > 976562500)
+            throw new ArgumentException("Укажите положительный предел в КиБ/с.");
+        return checked(value * 1024);
+    }
+
+    private async Task AddRuleAsync()
+    {
+        var rule = new AppRule(Path.GetFullPath(_path.Text ?? ""), _block.IsChecked == true,
+            ParseRate(_down.Text), ParseRate(_up.Text), (TrafficPriority)Math.Max(0, _priority.SelectedIndex));
+        var rules = _settings.Rules.Where(r => !string.Equals(r.Path, rule.Path, StringComparison.OrdinalIgnoreCase)).Append(rule).ToArray();
+        var next = _settings with { Rules = rules };
+        next.Validate();
+        _settings = next;
+        RenderRules();
+        await Task.CompletedTask;
+    }
+    private Task RemoveRuleAsync()
+    {
+        int i = _rules.SelectedIndex;
+        if (i >= 0 && i < _settings.Rules.Length)
+            _settings = _settings with { Rules = _settings.Rules.Where((_, index) => index != i).ToArray() };
+        RenderRules();
+        return Task.CompletedTask;
+    }
+    private void RenderRules() => _rules.ItemsSource = _settings.Rules.Select(r =>
+        $"{r.Path}  |  {(r.Block ? "Блокировка" : "Разрешено")}  |  ↓ {FormatRate(r.DownloadBytesPerSecond)} ↑ {FormatRate(r.UploadBytesPerSecond)} КиБ/с  |  {r.Priority}").ToArray();
+
+    private async Task SaveAsync()
+    {
+        var next = _settings with { Mode = (TrafficMode)Math.Max(0, _mode.SelectedIndex),
+            DownloadBytesPerSecond = ParseRate(_globalDown.Text), UploadBytesPerSecond = ParseRate(_globalUp.Text),
+            Autostart = _auto.IsChecked == true };
+        next.Validate();
+        if (_client.Running) await _client.UpdateAsync(next);
+        await _save(next);
+        _autostart?.Invoke(next.Autostart);
+        _settings = next;
+        _status.Text = "Настройки сохранены";
+    }
+
+    private void Receive(TrafficSnapshot s)
+    {
+        if (!_client.Running) return;
+        if (s.Error is not null)
+        {
+            _ = StopAsync();
+            _status.Text = s.Error;
+            return;
+        }
+        double seconds = _previous is null ? 1 : Math.Max(0.1, (s.Time - _previous.Time).TotalSeconds);
+        long down = 0, up = 0;
+        var old = _previous?.Processes.ToDictionary(p => p.Pid) ?? [];
+        var lines = new List<string>();
+        foreach (var p in s.Processes.OrderByDescending(p => p.DownloadBytes + p.UploadBytes))
+        {
+            old.TryGetValue(p.Pid, out var previous);
+            long d = Math.Max(0, p.DownloadBytes - (previous?.DownloadBytes ?? 0));
+            long u = Math.Max(0, p.UploadBytes - (previous?.UploadBytes ?? 0));
+            down += d; up += u;
+            lines.Add($"{Path.GetFileName(p.Path)}  [{p.Pid}]  ↓ {d / seconds / 1024:F1}  ↑ {u / seconds / 1024:F1} КиБ/с  |  {(p.DownloadBytes + p.UploadBytes) / 1024:N0} КиБ");
+        }
+        _rates.Text = $"↓ {down / seconds / 1024:F1}  ↑ {up / seconds / 1024:F1} КиБ/с";
+        _graph.Add(down / seconds, up / seconds);
+        _processes.ItemsSource = lines;
+        _connections.ItemsSource = s.Connections.Select(c => $"{c.Protocol}  [{c.Pid}]  {c.Local} → {c.Remote}").ToArray();
+        _adapters.Text = string.Join(Environment.NewLine, s.Adapters.Select(a => $"{a.Name} [{a.Index}] {(a.Up ? "Подключён" : "Отключён")}"));
+        _status.Text = $"Мониторинг активен. Не сопоставлено с процессом: {s.UnattributedBytes / 1024:N0} КиБ";
+        _history.Add(s);
+        _previous = s;
+        SnapshotReceived?.Invoke(s);
+        RenderHistory();
+        if (DateTimeOffset.UtcNow - _lastSave > TimeSpan.FromSeconds(30))
+        {
+            try { _history.Save(); _lastSave = DateTimeOffset.UtcNow; }
+            catch (IOException ex) { _status.Text = $"Ошибка сохранения истории: {ex.Message}"; }
+        }
+    }
+
+    private void RenderHistory()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var day = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
+        var start = _period.SelectedIndex switch
+        {
+            1 => day,
+            2 => day.AddDays(-(((int)day.DayOfWeek + 6) % 7)),
+            3 => new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero),
+            _ => day.AddHours(now.Hour)
+        };
+        _historyList.ItemsSource = _history.Since(start).GroupBy(e => e.Path)
+            .Select(g => $"{g.Key}  ↓ {g.Sum(e => e.DownloadBytes) / 1048576.0:F2}  ↑ {g.Sum(e => e.UploadBytes) / 1048576.0:F2} МиБ").ToArray();
+    }
+
+    private async Task ProbeAsync()
+    {
+        if (_probeStop is not null) { _probeStop.Cancel(); return; }
+        string host = _host.Text?.Trim() ?? "";
+        if (host.Length == 0) throw new ArgumentException("Укажите узел для ICMP.");
+        var stop = _probeStop = new();
+        _probeButton.Content = "Остановить проверку";
+        try
+        {
+            _latency.Text = "Измерение…";
+            while (true)
+            {
+                var result = await LatencyProbe.MeasureAsync(host, stop.Token);
+                _latency.Text = $"Средняя задержка: {result.AverageMs?.ToString("F1") ?? "—"} мс, джиттер: {result.JitterMs?.ToString("F1") ?? "—"} мс, потери: {result.LossPercent:F0} %";
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { _probeStop = null; stop.Dispose(); _probeButton.Content = "Начать проверку"; }
+    }
+    private async Task StopAsync()
+    {
+        await _client.DisposeAsync();
+        _probeStop?.Cancel();
+        _previous = null;
+        _history.ResetSession();
+        _start.Content = "Запустить мониторинг";
+        _status.Text = "Мониторинг остановлен";
+    }
+    public async ValueTask DisposeAsync()
+    {
+        _probeStop?.Cancel();
+        await _client.DisposeAsync();
+        _history.Save();
+    }
+}

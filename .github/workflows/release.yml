@@ -1,0 +1,35 @@
+name: Release NetPulse
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore pinned dependencies
+        shell: pwsh
+        run: ./scripts/restore-dependencies.ps1
+      - run: dotnet build NetPulse.sln -c Release --warnaserror
+      - run: dotnet run --project tests/NetPulse.Checks -c Release --no-build
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - name: Verify packages
+        shell: pwsh
+        run: ./scripts/verify-package.ps1
+      - name: Verify isolated module loading
+        run: dotnet run --project tests/NetPulse.Checks -c Release --no-build -- --module publish/module/NetPulse.PulseModule.dll
+      - name: Publish versioned release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [xml]$props = Get-Content Directory.Build.props -Raw
+          $version = $props.Project.PropertyGroup.Version
+          gh release create "v$version" dist/* --target $env:GITHUB_SHA --title "NetPulse $version" --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw 'Публикация релиза не удалась.' }

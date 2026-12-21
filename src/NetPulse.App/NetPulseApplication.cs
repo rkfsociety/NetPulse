@@ -1,0 +1,98 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Platform;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Themes.Fluent;
+using Microsoft.Win32;
+using NetPulse.Core;
+using NetPulse.PulseModule;
+
+namespace NetPulse.App;
+
+public sealed class NetPulseApplication : Application
+{
+    private NetPulseView? _view;
+    private bool _exit;
+    private TrayIcon? _tray;
+
+    public override void Initialize() => Styles.Add(new FluentTheme());
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NetPulse");
+            string file = Path.Combine(directory, "settings.json");
+            Directory.CreateDirectory(directory);
+            TrafficSettings settings;
+            try
+            {
+                settings = File.Exists(file) ? JsonSerializer.Deserialize<TrafficSettings>(File.ReadAllText(file)) ?? TrafficSettings.Default : TrafficSettings.Default;
+                settings.Validate();
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or ArgumentException)
+            {
+                File.WriteAllText(Path.Combine(directory, "settings-error.txt"), ex.Message);
+                settings = TrafficSettings.Default;
+            }
+            _view = new NetPulseView(settings, directory, LaunchHelper, async value =>
+            {
+                string temp = file + ".tmp";
+                await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(value));
+                File.Move(temp, file, true);
+            }, SetAutostart, ReleaseCheck.CheckAsync, ReleaseCheck.Open);
+            using var iconStream = AssetLoader.Open(new Uri("avares://NetPulse.App/Assets/NetPulse.ico"));
+            var icon = new WindowIcon(iconStream);
+            var window = new Window { Title = "NetPulse", Icon = icon, Width = 1000, Height = 740, MinWidth = 640, MinHeight = 450, Content = _view };
+            desktop.MainWindow = window;
+            var show = new NativeMenuItem("Открыть NetPulse");
+            show.Click += (_, _) => { window.Show(); window.Activate(); };
+            var exit = new NativeMenuItem("Выход");
+            exit.Click += async (_, _) =>
+            {
+                _exit = true;
+                if (_view is not null) await _view.DisposeAsync();
+                _tray?.Dispose();
+                desktop.Shutdown();
+            };
+            _tray = new TrayIcon { Icon = icon, ToolTipText = "NetPulse", Menu = new NativeMenu { Items = { show, exit } } };
+            _tray.Clicked += (_, _) => { window.Show(); window.Activate(); };
+            TrayIcon.SetIcons(this, new TrayIcons { _tray });
+            window.Closing += (_, e) => { if (!_exit) { e.Cancel = true; window.Hide(); } };
+            if (desktop.Args?.Contains("--autostart") == true && settings.Autostart)
+            {
+                window.Opened += async (_, _) =>
+                {
+                    window.Hide();
+                    try { await _view.StartMonitoringAsync(); }
+                    catch (Exception) { window.Show(); }
+                };
+            }
+        }
+        base.OnFrameworkInitializationCompleted();
+    }
+
+    private static async Task LaunchHelper(string pipe)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "helper", "NetPulse.Helper.exe");
+        var start = new ProcessStartInfo(path) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+        start.ArgumentList.Add("--pipe");
+        start.ArgumentList.Add(pipe);
+        using var process = Process.Start(start) ?? throw new IOException("Не удалось запустить помощник.");
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0) throw new IOException($"Помощник завершился с кодом {process.ExitCode}.");
+    }
+
+    private static void SetAutostart(bool enabled)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        if (enabled)
+        {
+            string exe = Environment.ProcessPath ?? throw new IOException("Не найден путь приложения.");
+            key.SetValue("NetPulse", $"\"{exe}\" --autostart");
+        }
+        else key.DeleteValue("NetPulse", false);
+    }
+}
