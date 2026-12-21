@@ -31,7 +31,14 @@ public sealed record TrafficSettings(TrafficMode Mode, long? DownloadBytesPerSec
 
 public sealed record ProcessTraffic(uint Pid, string Path, long DownloadBytes, long UploadBytes);
 public sealed record ConnectionInfo(uint Pid, string Protocol, string Local, string Remote);
-public sealed record AdapterInfo(string Name, string Description, int Index, bool Up);
+public sealed record AdapterInfo(string Name, string Description, int Index, bool Up)
+{
+    public string? Diagnostic { get; init; }
+}
 public sealed record TrafficSnapshot(DateTimeOffset Time, ProcessTraffic[] Processes,
-    ConnectionInfo[] Connections, AdapterInfo[] Adapters, long UnattributedBytes, string? Error = null);
+    ConnectionInfo[] Connections, AdapterInfo[] Adapters, long UnattributedBytes, string? Error = null)
+{
+    public AdapterCounter? Counter { get; init; }
+}
+public sealed record AdapterCounter(string Id, string Name, long DownloadBytes, long UploadBytes);
 public sealed record UsageEntry(DateTimeOffset Hour, string Path, long DownloadBytes, long UploadBytes);

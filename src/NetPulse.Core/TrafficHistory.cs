@@ -7,6 +7,7 @@ public sealed class TrafficHistory
     private readonly string _file;
     private readonly Dictionary<(DateTimeOffset Hour, string Path), UsageEntry> _entries = new();
     private readonly Dictionary<(uint Pid, string Path), (long Down, long Up)> _last = new();
+    private DateTimeOffset _lastPrunedHour;
 
     public TrafficHistory(string file)
     {
@@ -20,6 +21,22 @@ public sealed class TrafficHistory
     {
         var utc = snapshot.Time.ToUniversalTime();
         var hour = new DateTimeOffset(utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, TimeSpan.Zero);
+        if (snapshot.Counter is { } counter)
+        {
+            string path = "Адаптер: " + counter.Name;
+            var identity = (0u, counter.Id);
+            if (_last.TryGetValue(identity, out var previous))
+            {
+                var key = (hour, path);
+                _entries.TryGetValue(key, out var entry);
+                _entries[key] = new(hour, path, (entry?.DownloadBytes ?? 0) + Math.Max(0, counter.DownloadBytes - previous.Down),
+                    (entry?.UploadBytes ?? 0) + Math.Max(0, counter.UploadBytes - previous.Up));
+            }
+            _last.Clear();
+            _last[identity] = (counter.DownloadBytes, counter.UploadBytes);
+            Prune(utc);
+            return;
+        }
         var next = new Dictionary<(uint, string), (long, long)>();
         foreach (var p in snapshot.Processes)
         {
@@ -32,7 +49,15 @@ public sealed class TrafficHistory
         }
         _last.Clear();
         foreach (var pair in next) _last[pair.Key] = pair.Value;
+        Prune(utc);
+    }
+
+    private void Prune(DateTimeOffset utc)
+    {
+        if (_lastPrunedHour.Year == utc.Year && _lastPrunedHour.Month == utc.Month &&
+            _lastPrunedHour.Day == utc.Day && _lastPrunedHour.Hour == utc.Hour) return;
         foreach (var key in _entries.Keys.Where(k => k.Hour < utc.AddMonths(-13)).ToArray()) _entries.Remove(key);
+        _lastPrunedHour = utc;
     }
 
     public UsageEntry[] Since(DateTimeOffset start) => _entries.Values.Where(e => e.Hour >= start).ToArray();

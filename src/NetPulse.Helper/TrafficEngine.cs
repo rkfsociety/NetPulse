@@ -22,6 +22,8 @@ internal sealed class TrafficEngine : IDisposable
     private nint _network, _flow, _socket;
     private long _unknown;
     private string? _error;
+    private AdapterInfo[] _adapters = [];
+    private long _nextAdapterRead;
     private bool _disposed;
     private volatile uint _foreground;
     private volatile uint _downloadLeader;
@@ -54,12 +56,12 @@ internal sealed class TrafficEngine : IDisposable
     private void Run(Action action)
     {
         try { action(); }
-        catch (Exception ex) { _error = ex.Message; _stop.Cancel(); }
+        catch (Exception ex) { _error = Diagnostics.Describe("Обработка событий WinDivert", ex); _stop.Cancel(); }
     }
     private async Task RunAsync(Func<Task> action)
     {
         try { await action(); }
-        catch (Exception ex) { _error = ex.Message; _stop.Cancel(); }
+        catch (Exception ex) { _error = Diagnostics.Describe("Планировщик или обновление таблиц", ex); _stop.Cancel(); }
     }
 
     private unsafe void ReadEvents(nint handle, bool socket)
@@ -137,7 +139,8 @@ internal sealed class TrafficEngine : IDisposable
     {
         if (!_stop.IsCancellationRequested)
         {
-            _error = $"{operation}: {new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message}";
+            int code = Marshal.GetLastWin32Error();
+            _error = Diagnostics.Describe(operation, new System.ComponentModel.Win32Exception(code));
             _stop.Cancel();
         }
     }
@@ -271,14 +274,13 @@ internal sealed class TrafficEngine : IDisposable
             .Where(p => p.Key.RemotePort != 0).DistinctBy(p => p.Key)
             .Select(p => new ConnectionInfo(p.Value, p.Key.Protocol == 6 ? "TCP" : "UDP",
                 $"{p.Key.LocalAddress}:{p.Key.LocalPort}", $"{p.Key.RemoteAddress}:{p.Key.RemotePort}")).ToArray();
-        var adapters = NetworkInterface.GetAllNetworkInterfaces().Select(n =>
+        if (Environment.TickCount64 >= _nextAdapterRead)
         {
-            var props = n.GetIPProperties();
-            return new AdapterInfo(n.Name, n.Description, props.GetIPv4Properties()?.Index ?? props.GetIPv6Properties()?.Index ?? 0,
-                n.OperationalStatus == OperationalStatus.Up);
-        }).ToArray();
+            _adapters = NetworkAdapters.Read();
+            _nextAdapterRead = Environment.TickCount64 + 30_000;
+        }
         return new(DateTimeOffset.UtcNow, _counts.Select(p => new ProcessTraffic(p.Key, p.Value.Path, p.Value.Down, p.Value.Up)).ToArray(),
-            connections, adapters, Interlocked.Read(ref _unknown), _error);
+            connections, _adapters, Interlocked.Read(ref _unknown), _error);
     }
 
     public void Dispose()

@@ -13,6 +13,19 @@ static void Check(bool condition, string name)
     Console.WriteLine("OK " + name);
 }
 
+if (OperatingSystem.IsWindows())
+{
+    Check(NetworkAdapters.Read() is not null, "Чтение физических и виртуальных адаптеров Windows");
+    _ = NetworkAdapters.FindGateway();
+    var passive = PassiveTrafficMonitor.Read(null);
+    Check(passive.Error is null && passive.Processes.Length == 0,
+        "Пассивные счётчики Windows без перехвата");
+    if (passive.Counter is { } counter)
+        Check(PassiveTrafficMonitor.Read(counter.Id).Counter?.Id == counter.Id, "Выбор сетевого адаптера");
+}
+string diagnostic = Diagnostics.Describe("Сбор сводки мониторинга", new System.ComponentModel.Win32Exception(10043));
+Check(diagnostic.Contains("10043") && diagnostic.Contains("Сбор сводки"), "Код и этап ошибки");
+
 var updateRoot = Directory.CreateTempSubdirectory("netpulse-update-test-").FullName;
 try
 {
@@ -82,6 +95,12 @@ try
     Check(entries.Sum(e => e.DownloadBytes) == 150 && entries.Sum(e => e.UploadBytes) == 70, "История");
     history.ResetSession(); history.Add(Sample(10, 5));
     Check(history.Since(now.AddHours(-2)).Sum(e => e.DownloadBytes) == 160, "Новая сессия");
+    history.ResetSession();
+    TrafficSnapshot Adapter(string id, long bytes) => new(now, [], [], [], 0) { Counter = new(id, id, bytes, bytes) };
+    history.Add(Adapter("vpn", 100)); history.Add(Adapter("vpn", 140));
+    history.Add(Adapter("wifi", 500)); history.Add(Adapter("wifi", 520));
+    var adapters = history.Since(now.AddHours(-2)).Where(e => e.Path.StartsWith("Адаптер:")).ToArray();
+    Check(adapters.Sum(e => e.DownloadBytes) == 60, "Смена адаптера без скачка истории");
 }
 finally { Directory.Delete(temp, true); }
 

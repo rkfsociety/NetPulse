@@ -62,7 +62,22 @@ internal static unsafe class WinDivert
     internal static nint Open(string filter, int layer, short priority, ulong flags)
     {
         var handle = WinDivertOpen(filter, layer, priority, flags);
-        if (handle == -1) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        if (handle == -1)
+        {
+            int code = Marshal.GetLastWin32Error();
+            throw new System.ComponentModel.Win32Exception(code, $"WinDivertOpen (слой {layer}, код {code}): {DescribeError(code)}");
+        }
         return handle;
     }
+
+    internal static string DescribeError(int code) => code switch
+    {
+        2 => "Проверьте наличие WinDivert64.sys рядом с помощником.",
+        5 => "Подтвердите запрос UAC для помощника.",
+        87 => "Проверьте версию WinDivert и параметры фильтра.",
+        577 or 1275 => "Драйвер отклонён Windows. Проверьте журнал безопасности и обратитесь к администратору. Не отключайте защиту Windows.",
+        654 => "Закройте другие программы, использующие несовместимую версию WinDivert.",
+        1753 => "Проверьте состояние службы Base Filtering Engine с администратором.",
+        _ => new System.ComponentModel.Win32Exception(code).Message
+    };
 }

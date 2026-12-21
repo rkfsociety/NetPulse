@@ -15,15 +15,19 @@ try
     using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
     using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
     using var engine = new TrafficEngine();
+    string stage = "Чтение настроек IPC";
     try
     {
         var first = await reader.ReadLineAsync() ?? throw new IOException("Клиент отключён.");
         engine.Configure(JsonSerializer.Deserialize<TrafficSettings>(first) ?? throw new InvalidDataException("Нет настроек."));
+        stage = "Запуск WinDivert и сетевых таблиц";
         engine.Start();
         var receive = reader.ReadLineAsync();
         while (true)
         {
+            stage = "Сбор сводки мониторинга";
             await writer.WriteLineAsync(JsonSerializer.Serialize(engine.Snapshot()));
+            stage = "Обмен IPC";
             var tick = Task.Delay(1000);
             if (await Task.WhenAny(receive, tick) == receive)
             {
@@ -36,7 +40,7 @@ try
     }
     catch (Exception ex)
     {
-        await writer.WriteLineAsync(JsonSerializer.Serialize(new TrafficSnapshot(DateTimeOffset.UtcNow, [], [], [], 0, ex.Message)));
+        await writer.WriteLineAsync(JsonSerializer.Serialize(new TrafficSnapshot(DateTimeOffset.UtcNow, [], [], [], 0, Diagnostics.Describe(stage, ex))));
         return 1;
     }
     return 0;

@@ -3,6 +3,7 @@
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="NetPulse.Checks" />
     <PackageReference Include="Avalonia" Version="12.2.1" />
     <PackageReference Include="PCPulse.Contracts" Version="1.0.0" ExcludeAssets="runtime" />
     <ProjectReference Include="../NetPulse.Core/NetPulse.Core.csproj" />

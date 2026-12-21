@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Platform;
+using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Themes.Fluent;
@@ -18,7 +20,11 @@ public sealed class NetPulseApplication : Application
     private bool _exit;
     private TrayIcon? _tray;
 
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        RequestedThemeVariant = ThemeVariant.Dark;
+        Styles.Add(new FluentTheme { Palettes = { [ThemeVariant.Dark] = new ColorPaletteResources { Accent = Color.Parse("#38BDF8") } } });
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {
