@@ -51,11 +51,19 @@ public sealed class NetPulseApplication : Application
                 File.Move(temp, file, true);
             }, SetAutostart, ReleaseCheck.CheckAsync, ReleaseCheck.Open, async release =>
             {
-                await ReleaseCheck.InstallAsync(release);
+                await ReleaseCheck.InstallAsync(release, new Progress<(long Bytes, long? Total)>(p =>
+                {
+                    string total = p.Total is > 0 ? $" / {p.Total.Value / 1048576.0:F1} МиБ ({100.0 * p.Bytes / p.Total.Value:F0}%)" : "";
+                    _view?.ReportUpdateProgress($"Скачивание: {p.Bytes / 1048576.0:F1} МиБ{total}");
+                }));
                 _exit = true;
                 if (_view is not null) await _view.DisposeAsync();
                 _tray?.Dispose();
                 desktop.Shutdown();
+            }, () =>
+            {
+                Directory.CreateDirectory(Path.Combine(directory, "Logs"));
+                Process.Start(new ProcessStartInfo(Path.Combine(directory, "Logs")) { UseShellExecute = true });
             });
             using var iconStream = AssetLoader.Open(new Uri("avares://NetPulse.App/Assets/NetPulse.ico"));
             var icon = new WindowIcon(iconStream);

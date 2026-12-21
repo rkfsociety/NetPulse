@@ -1,4 +1,5 @@
 using System.Globalization;
+using PulseFeedback;
 using System.Net.NetworkInformation;
 using Avalonia;
 using Avalonia.Controls;
@@ -26,6 +27,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly Func<TrafficSettings, Task> _save;
     private readonly Action<bool>? _autostart;
     private readonly TextBlock _status = new() { Text = "Мониторинг остановлен", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+    private readonly TextBlock _feedback = new() { TextWrapping = TextWrapping.Wrap, Foreground = Muted };
     private readonly TextBlock _rates = new() { FontSize = 22 };
     private readonly TextBlock _empty = new() { Text = "Запустите мониторинг, чтобы увидеть скорость выбранного адаптера.", Foreground = Muted, TextWrapping = TextWrapping.Wrap };
     private readonly TrafficGraph _graph = new() { Height = 140 };
@@ -62,6 +64,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     public bool AutomaticUpdatesEnabled => _settings.CheckForUpdates;
     private Func<Task>? _checkUpdates;
     private bool _checkingUpdates;
+    public void ReportUpdateProgress(string message) => _feedback.Text = message;
     public async Task CheckForUpdatesAsync()
     {
         if (_checkUpdates is null || _checkingUpdates) return;
@@ -103,7 +106,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
 
     public NetPulseView(TrafficSettings settings, string dataDirectory, Func<string, Task> launch,
         Func<TrafficSettings, Task> save, Action<bool>? autostart = null, Func<Task<Uri?>>? checkUpdates = null,
-        Action<Uri>? openRelease = null, Func<Uri, Task>? installUpdate = null)
+        Action<Uri>? openRelease = null, Func<Uri, Task>? installUpdate = null, Action? openLogs = null)
     {
         Background = Surface;
         Foreground = Brush.Parse("#F1F5F9");
@@ -120,13 +123,25 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             int index = _adapterSelection.SelectedIndex;
             if (index >= 0 && index < _adapterIds.Length) _monitor.SelectedId = _adapterIds[index];
         };
-        _probeButton = Button("Начать проверку", ProbeAsync);
+        _probeButton = new Button { Content = "Начать проверку", HorizontalAlignment = HorizontalAlignment.Left };
+        ActionFeedback.ApplyInteraction(_probeButton);
+        _probeButton.Click += async (_, _) => await Guard(ProbeAsync);
         _host.Text = NetworkAdapters.FindGateway() ?? "";
-        _start.Click += async (_, _) => await Guard(async () =>
+        ActionFeedback.ApplyInteraction(_start);
+        bool switching = false;
+        _start.Click += async (_, _) =>
+        {
+            if (switching) return;
+            switching = true;
+            _start.IsEnabled = false;
+            _status.Text = _client.Running || _monitor.Running ? "Останавливаю мониторинг…" : "Запускаю мониторинг…";
+            try { await Guard(async () =>
         {
             if (_client.Running || _monitor.Running) { await StopAsync(); return; }
             await StartMonitoringAsync();
-        });
+            }); }
+            finally { switching = false; _start.IsEnabled = true; }
+        };
         var pages = new List<TabItem>
         {
                 Tab("Обзор", Stack(_empty, Label("Сетевой адаптер"), _adapterSelection, _rates, _graph, Label("Последние 60 секунд · синий — входящий, зелёный — исходящий"), _processLabel, _processes, _adapters)),
@@ -157,10 +172,11 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
                 release = await checkUpdates();
                 open.IsEnabled = release is not null;
                 install.IsEnabled = release is not null && installUpdate is not null;
-                _status.Text = release is null ? "Новая версия не найдена" : "Доступна новая версия";
+                _feedback.Text = (release is null ? "Новая версия не найдена" : "Доступна новая версия") + $" · Проверено {DateTime.Now:dd.MM.yyyy HH:mm:ss}";
             };
             pages.Add(Tab("О программе", Stack(Label($"NetPulse {version?.ToString(3)}"),
-                Button("Проверить обновления", CheckForUpdatesAsync), install, open)));
+                Button("Проверить обновления", CheckForUpdatesAsync), install, open,
+                openLogs is null ? Label("") : Button("Открыть журналы", () => { openLogs(); return Task.CompletedTask; }))));
             _updates.Click += async (_, _) => await Guard(SaveAsync);
             pages.Add(Tab("Обновления", Stack(_updates)));
         }
@@ -182,7 +198,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _status.TextWrapping = TextWrapping.Wrap;
         var root = Stack(new TextBlock { Text = "NetPulse", FontSize = 24, FontWeight = FontWeight.SemiBold },
             new TextBlock { Text = "Мониторинг сетевого трафика", Foreground = Muted },
-            Panel(Stack(_start, _status)), tabs);
+            Panel(Stack(_start, _status)), _feedback, tabs);
         if (autostart is not null) root.Children.Add(_auto);
         Content = new ScrollViewer { Content = new Border { MaxWidth = 1150, Child = root }, Padding = new Thickness(20) };
     }
@@ -206,13 +222,21 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Left,
             Background = Brush.Parse("#1B2736"), Foreground = Brush.Parse("#F1F5F9"),
             BorderBrush = Line, BorderThickness = new Thickness(1), Padding = new Thickness(14, 8), CornerRadius = new CornerRadius(8) };
-        button.Click += async (_, _) => await Guard(action);
+        string busy = text switch
+        {
+            "Проверить обновления" => "Проверяю обновления…",
+            "Скачать и установить обновление" => "Скачиваю обновление…",
+            "Сохранить настройки" => "Сохраняю настройки…",
+            "Включить фильтрацию пакетов" => "Запускаю фильтрацию…",
+            _ => "Выполняю…"
+        };
+        ActionFeedback.Bind(button, busy, action, _feedback);
         return button;
     }
     private async Task Guard(Func<Task> action)
     {
         try { await action(); }
-        catch (Exception ex) { _status.Text = Diagnostics.Describe("Действие интерфейса", ex); }
+        catch (Exception ex) { _feedback.Text = Diagnostics.Describe("Действие интерфейса", ex); }
     }
     private static string? FormatRate(long? rate) => rate is null ? "" : (rate.Value / 1024).ToString(CultureInfo.InvariantCulture);
     private static long? ParseRate(string? text)

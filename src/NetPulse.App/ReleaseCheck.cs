@@ -39,7 +39,7 @@ internal static partial class ReleaseCheck
             ? new Uri(Repository + "/releases/tag/" + tag) : null;
     }
 
-    public static async Task InstallAsync(Uri release)
+    public static async Task InstallAsync(Uri release, IProgress<(long Bytes, long? Total)>? progress = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         var ct = timeout.Token;
@@ -48,8 +48,8 @@ internal static partial class ReleaseCheck
             throw new InvalidDataException("Некорректный адрес релиза.");
         if (PulseInstallation.InstalledUpdate.IsInstalled("038D459A-5E74-4935-938F-7C0651C78D45"))
         {
-            PulseInstallation.InstalledUpdate.Start("NetPulse", "038D459A-5E74-4935-938F-7C0651C78D45",
-                "NetPulse-Setup-x64.exe", "NetPulse.App.exe", Version.Parse(tag[1..]));
+            await PulseInstallation.InstalledUpdate.StartAsync("NetPulse", "038D459A-5E74-4935-938F-7C0651C78D45",
+                "NetPulse-Setup-x64.exe", "NetPulse.App.exe", Version.Parse(tag[1..]), progress);
             return;
         }
         string url = Repository + "/releases/download/" + tag + "/" + SetupName;
@@ -84,6 +84,7 @@ internal static partial class ReleaseCheck
                 {
                     if ((total += count) > limit) throw new InvalidDataException("Пакет слишком велик.");
                     await output.WriteAsync(buffer.AsMemory(0, count), ct);
+                    progress?.Report((total, response.Content.Headers.ContentLength));
                 }
             }
             await using (var stream = File.OpenRead(file))
