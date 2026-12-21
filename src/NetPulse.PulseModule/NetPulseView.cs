@@ -12,14 +12,17 @@ namespace NetPulse.PulseModule;
 
 public sealed class NetPulseView : UserControl, IAsyncDisposable
 {
-    private static readonly IBrush Surface = Brush.Parse("#0B1118");
-    private static readonly IBrush Card = Brush.Parse("#151F2C");
-    private static readonly IBrush Line = Brush.Parse("#253549");
-    private static readonly IBrush Accent = Brush.Parse("#38BDF8");
-    private static readonly IBrush Muted = Brush.Parse("#94A3B8");
+    private static readonly IBrush Surface = Brush.Parse("#202124");
+    private static readonly IBrush Card = Brush.Parse("#292B2F");
+    private static readonly IBrush Line = Brush.Parse("#3B3E44");
+    private static readonly IBrush Accent = Brush.Parse("#83B8FF");
+    private static readonly IBrush Muted = Brush.Parse("#B3B8C2");
+    private static readonly IBrush DownloadColor = Brush.Parse("#38BDF8");
+    private static readonly IBrush UploadColor = Brush.Parse("#2DD4BF");
+    private static readonly IBrush Ink = Brush.Parse("#F2F3F5");
     private readonly TrafficClient _client = new();
     private readonly PassiveTrafficMonitor _monitor = new();
-    private readonly ComboBox _adapterSelection = new();
+    private readonly ComboBox _adapterSelection = new() { PlaceholderText = "Адаптер появится после запуска" };
     private string[] _adapterIds = [];
     private readonly CheckBox _allowFiltering = new() { Content = "Понимаю, что фильтрация может нарушить работу VPN и сети" };
     private readonly TrafficHistory _history;
@@ -28,9 +31,13 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly Action<bool>? _autostart;
     private readonly TextBlock _status = new() { Text = "Мониторинг остановлен", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
     private readonly TextBlock _feedback = new() { TextWrapping = TextWrapping.Wrap, Foreground = Muted };
-    private readonly TextBlock _rates = new() { FontSize = 22 };
+    private readonly TextBlock _updateStatus = Label("Проверка обновлений ещё не выполнялась.");
+    private readonly TextBlock _noHistory = Label("За выбранный период данных нет.");
+    private readonly TextBlock _noRules = Label("Правила приложений ещё не добавлены.");
+    private readonly TextBlock _downloadRate = new() { Text = "—", FontSize = 36, Foreground = DownloadColor, FontWeight = FontWeight.SemiBold };
+    private readonly TextBlock _uploadRate = new() { Text = "—", FontSize = 36, Foreground = UploadColor, FontWeight = FontWeight.SemiBold };
     private readonly TextBlock _empty = new() { Text = "Запустите мониторинг, чтобы увидеть скорость выбранного адаптера.", Foreground = Muted, TextWrapping = TextWrapping.Wrap };
-    private readonly TrafficGraph _graph = new() { Height = 140 };
+    private readonly TrafficGraph _graph = new() { Height = 260 };
     private readonly ListBox _processes = new() { MaxHeight = 300 };
     private readonly TextBlock _processLabel = Label("Процессы (при фильтрации)");
     private readonly ConnectionsView _connections = new();
@@ -57,7 +64,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly Button _probeButton;
     private DateTimeOffset _lastSave;
     private DateTimeOffset _lastSummary;
-    private TabControl? _tabs;
+    private int _pageIndex;
 
     public event Action<TrafficSnapshot>? SnapshotReceived;
     public event Action? MonitoringStopped;
@@ -121,13 +128,16 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _adapterSelection.SelectionChanged += (_, _) =>
         {
             int index = _adapterSelection.SelectedIndex;
-            if (index >= 0 && index < _adapterIds.Length) _monitor.SelectedId = _adapterIds[index];
+            if (index >= 0 && index < _adapterIds.Length && _monitor.SelectedId != _adapterIds[index])
+            {
+                _monitor.SelectedId = _adapterIds[index];
+                _graph.Clear();
+            }
         };
         _probeButton = new Button { Content = "Начать проверку", HorizontalAlignment = HorizontalAlignment.Left };
         ActionFeedback.ApplyInteraction(_probeButton);
         _probeButton.Click += async (_, _) => await Guard(ProbeAsync);
         _host.Text = NetworkAdapters.FindGateway() ?? "";
-        ActionFeedback.ApplyInteraction(_start);
         bool switching = false;
         _start.Click += async (_, _) =>
         {
@@ -142,19 +152,22 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             }); }
             finally { switching = false; _start.IsEnabled = true; }
         };
-        var pages = new List<TabItem>
+        var pages = new List<(string Title, Control Content)>
         {
-                Tab("Обзор", Stack(_empty, Label("Сетевой адаптер"), _adapterSelection, _rates, _graph, Label("Последние 60 секунд · синий — входящий, зелёный — исходящий"), _processLabel, _processes, _adapters)),
-                Tab("Соединения", new Border { Height = 480, Child = _connections }),
-                Tab("История", Stack(_period, _historyList)),
-                Tab("Задержка", Stack(Label("Узел для ICMP"), _host, _probeButton, _latency)),
-                Tab("Правила", Stack(Label("Режим"), _mode, Label("Общий предел входящего трафика, КиБ/с"), _globalDown,
-                    Label("Общий предел исходящего трафика, КиБ/с"), _globalUp, Label("Приложение"), _path,
-                    Label("Входящий предел, КиБ/с"), _down, Label("Исходящий предел, КиБ/с"), _up,
-                    _priority, _block, Button("Добавить или заменить правило", AddRuleAsync),
-                    _rules, Button("Удалить выбранное правило", RemoveRuleAsync), Button("Сохранить настройки", SaveAsync),
-                    Label("Фильтрация использует WinDivert и может влиять на VPN. Обычный мониторинг работает без фильтрации."),
-                    _allowFiltering, Button("Включить фильтрацию пакетов", StartFilteringAsync)))
+                ("Обзор", Overview()),
+                Tab("Соединения", _connections),
+                Tab("История", Stack(Heading("История трафика"), Field("Период", _period), _noHistory, _historyList)),
+                Tab("Задержка", Stack(Heading("Проверка задержки"), Field("Узел для ICMP", _host),
+                    _probeButton, Panel(_latency))),
+                Tab("Правила", Stack(Heading("Общие ограничения"), Field("Режим", _mode),
+                    Columns(Field("Входящий предел, КиБ/с", _globalDown), Field("Исходящий предел, КиБ/с", _globalUp)),
+                    Heading("Правило приложения"), Field("Исполняемый файл", _path),
+                    Columns(Field("Входящий предел, КиБ/с", _down), Field("Исходящий предел, КиБ/с", _up)),
+                    Columns(Field("Приоритет", _priority), Stack(_block)), Button("Добавить или заменить правило", AddRuleAsync),
+                    _noRules, _rules, Buttons(Button("Удалить выбранное правило", RemoveRuleAsync), Button("Сохранить настройки", SaveAsync, primary: true)),
+                    Panel(Stack(Heading("Фильтрация пакетов"),
+                        Label("WinDivert может влиять на VPN. Обычный мониторинг работает без фильтрации."),
+                        _allowFiltering, Button("Включить фильтрацию пакетов", StartFilteringAsync)))))
         };
         if (checkUpdates is not null && openRelease is not null)
         {
@@ -172,41 +185,122 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
                 release = await checkUpdates();
                 open.IsEnabled = release is not null;
                 install.IsEnabled = release is not null && installUpdate is not null;
-                _feedback.Text = (release is null ? "Новая версия не найдена" : "Доступна новая версия") + $" · Проверено {DateTime.Now:dd.MM.yyyy HH:mm:ss}";
+                _updateStatus.Text = (release is null ? "Новая версия не найдена" : "Доступна новая версия") + $" · Проверено {DateTime.Now:dd.MM.yyyy HH:mm:ss}";
             };
-            pages.Add(Tab("О программе", Stack(Label($"NetPulse {version?.ToString(3)}"),
-                Button("Проверить обновления", CheckForUpdatesAsync), install, open,
+            pages.Add(Tab("О программе", Stack(Heading($"NetPulse {version?.ToString(3)}"), _updateStatus,
+                Buttons(Button("Проверить обновления", CheckForUpdatesAsync), install, open),
                 openLogs is null ? Label("") : Button("Открыть журналы", () => { openLogs(); return Task.CompletedTask; }))));
             _updates.Click += async (_, _) => await Guard(SaveAsync);
-            pages.Add(Tab("Обновления", Stack(_updates)));
+            pages.Add(Tab("Обновления", Stack(Heading("Параметры приложения"), _updates,
+                autostart is null ? Label("") : _auto,
+                autostart is null ? Label("") : Button("Сохранить настройки", SaveAsync, primary: true))));
         }
-        var tabs = _tabs = new TabControl { ItemsSource = pages };
-        tabs.SelectionChanged += (_, e) => { if (ReferenceEquals(e.Source, tabs) && tabs.SelectedIndex == 2) RenderHistory(); };
+        var navigation = new WrapPanel { Orientation = Orientation.Horizontal };
+        var content = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top };
+        var pageScroll = new ScrollViewer { Content = content };
+        var viewport = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch };
+        var links = new List<Button>();
+        var indicators = new List<Border>();
+        void SelectPage(int index)
+        {
+            _pageIndex = index;
+            for (int i = 0; i < links.Count; i++)
+            {
+                links[i].Background = i == index ? Brush.Parse("#34465F") : Brushes.Transparent;
+                links[i].Foreground = i == index ? Accent : Muted;
+                indicators[i].Background = i == index ? Accent : Brushes.Transparent;
+            }
+            viewport.Content = null;
+            content.Content = null;
+            if (index == 1) viewport.Content = pages[index].Content;
+            else
+            {
+                content.Content = pages[index].Content;
+                viewport.Content = pageScroll;
+            }
+            pageScroll.Offset = default;
+            if (index == 2) RenderHistory();
+        }
+        for (int i = 0; i < pages.Count; i++)
+        {
+            int index = i;
+            var link = new Button { Content = pages[i].Title, Padding = new Thickness(12, 7),
+                CornerRadius = new CornerRadius(6) };
+            link.Click += (_, _) => SelectPage(index);
+            links.Add(link);
+            var indicator = new Border { Height = 2, CornerRadius = new CornerRadius(1) };
+            indicators.Add(indicator);
+            var item = Stack(link, indicator);
+            item.Spacing = 0;
+            item.Margin = new Thickness(0, 0, 4, 4);
+            navigation.Children.Add(item);
+        }
+        SelectPage(0);
         _period.SelectionChanged += (_, _) => RenderHistory();
         _mode.SelectedIndex = (int)settings.Mode;
         _globalDown.Text = FormatRate(settings.DownloadBytesPerSecond);
         _globalUp.Text = FormatRate(settings.UploadBytesPerSecond);
         _auto.IsChecked = settings.Autostart;
+        _adapterSelection.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _mode.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _priority.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _period.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _processLabel.IsVisible = false;
+        _processes.IsVisible = false;
+        _feedback.IsVisible = false;
+        _feedback.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBlock.TextProperty) _feedback.IsVisible = !string.IsNullOrWhiteSpace(_feedback.Text);
+        };
         RenderRules();
-        if (_tabs?.SelectedIndex == 2) RenderHistory();
+        RenderHistory();
         _start.Background = Accent;
         _start.Foreground = Brush.Parse("#08111B");
         _start.Padding = new Thickness(16, 9);
         _start.CornerRadius = new CornerRadius(8);
         _start.HorizontalAlignment = HorizontalAlignment.Left;
+        ActionFeedback.ApplyInteraction(_start);
         _status.Foreground = Muted;
         _status.TextWrapping = TextWrapping.Wrap;
-        var root = Stack(new TextBlock { Text = "NetPulse", FontSize = 24, FontWeight = FontWeight.SemiBold },
-            new TextBlock { Text = "Мониторинг сетевого трафика", Foreground = Muted },
-            Panel(Stack(_start, _status)), _feedback, tabs);
-        if (autostart is not null) root.Children.Add(_auto);
-        Content = new ScrollViewer { Content = new Border { MaxWidth = 1150, Child = root }, Padding = new Thickness(20) };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        header.Children.Add(Stack(new TextBlock { Text = "NetPulse", FontSize = 26, FontWeight = FontWeight.SemiBold },
+            Label("Мониторинг сетевого трафика")));
+        var startArea = Stack(_start, _status);
+        startArea.MaxWidth = 300;
+        Grid.SetColumn(startArea, 1);
+        header.Children.Add(startArea);
+        var top = Stack(header, new Border { Background = Line, Height = 1 }, navigation, _feedback);
+        top.Spacing = 10;
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 10 };
+        root.Children.Add(top);
+        Grid.SetRow(viewport, 1);
+        root.Children.Add(viewport);
+        Content = new Border { MaxWidth = 1100, Padding = new Thickness(16), Child = root };
+    }
+
+    private Control Overview()
+    {
+        _adapterSelection.MaxWidth = 320;
+        _adapterSelection.HorizontalAlignment = HorizontalAlignment.Stretch;
+        var adapter = Stack(Label("Сетевой адаптер"), _adapterSelection);
+        adapter.MaxWidth = 320;
+        adapter.HorizontalAlignment = HorizontalAlignment.Left;
+        var legend = new WrapPanel();
+        legend.Children.Add(new TextBlock { Text = "●  Входящий", Foreground = DownloadColor, Margin = new Thickness(0, 0, 18, 0) });
+        legend.Children.Add(new TextBlock { Text = "●  Исходящий", Foreground = UploadColor });
+        var title = Stack(Heading("Скорость сейчас"),
+            Columns(Stack(Label("↓  Входящий"), _downloadRate), Stack(Label("↑  Исходящий"), _uploadRate)));
+        var chart = Panel(Stack(Heading("Трафик за 60 секунд"), legend, _graph));
+        return Stack(adapter, _empty, title, new Border { Height = 1, Background = Line },
+            chart, _processLabel, _processes, _adapters);
     }
 
     private static Border Panel(Control content) => new()
     {
         Background = Card, BorderBrush = Line, BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(12), Padding = new Thickness(16), Child = content
+        CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Child = content
     };
 
     private static TextBlock Label(string text) => new() { Text = text, Foreground = Muted, TextWrapping = TextWrapping.Wrap };
@@ -216,11 +310,27 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         foreach (var control in controls) panel.Children.Add(control);
         return panel;
     }
-    private static TabItem Tab(string title, Control content) => new() { Header = title, Content = Panel(content) };
-    private Button Button(string text, Func<Task> action)
+    private static (string, Control) Tab(string title, Control content) => (title, Panel(content));
+    private static TextBlock Heading(string text) => new() { Text = text, FontSize = 17, FontWeight = FontWeight.SemiBold, Foreground = Ink };
+    private static StackPanel Field(string label, Control control) => Stack(Label(label), control);
+    private static Grid Columns(Control left, Control right)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*") };
+        grid.Children.Add(left);
+        Grid.SetColumn(right, 2);
+        grid.Children.Add(right);
+        return grid;
+    }
+    private static WrapPanel Buttons(params Button[] buttons)
+    {
+        var panel = new WrapPanel();
+        foreach (var button in buttons) { button.Margin = new Thickness(0, 0, 6, 4); panel.Children.Add(button); }
+        return panel;
+    }
+    private Button Button(string text, Func<Task> action, bool primary = false)
     {
         var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Left,
-            Background = Brush.Parse("#1B2736"), Foreground = Brush.Parse("#F1F5F9"),
+            Background = primary ? Accent : Brush.Parse("#34373D"), Foreground = primary ? Surface : Ink,
             BorderBrush = Line, BorderThickness = new Thickness(1), Padding = new Thickness(14, 8), CornerRadius = new CornerRadius(8) };
         string busy = text switch
         {
@@ -266,8 +376,13 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         RenderRules();
         return Task.CompletedTask;
     }
-    private void RenderRules() => _rules.ItemsSource = _settings.Rules.Select(r =>
-        $"{r.Path}  |  {(r.Block ? "Блокировка" : "Разрешено")}  |  ↓ {FormatRate(r.DownloadBytesPerSecond)} ↑ {FormatRate(r.UploadBytesPerSecond)} КиБ/с  |  {r.Priority}").ToArray();
+    private void RenderRules()
+    {
+        _noRules.IsVisible = _settings.Rules.Length == 0;
+        _rules.IsVisible = !_noRules.IsVisible;
+        _rules.ItemsSource = _settings.Rules.Select(r =>
+            $"{r.Path}  |  {(r.Block ? "Блокировка" : "Разрешено")}  |  ↓ {FormatRate(r.DownloadBytesPerSecond)} ↑ {FormatRate(r.UploadBytesPerSecond)} КиБ/с  |  {r.Priority}").ToArray();
+    }
 
     private async Task SaveAsync()
     {
@@ -333,10 +448,11 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             down += d; up += u;
             lines.Add($"{Path.GetFileName(p.Path)}  [{p.Pid}]  ↓ {d / seconds / 1024:F1}  ↑ {u / seconds / 1024:F1} КиБ/с  |  {(p.DownloadBytes + p.UploadBytes) / 1024:N0} КиБ");
         }
-        _rates.Text = $"↓ {down / seconds / 1024:F1}  ↑ {up / seconds / 1024:F1} КиБ/с";
+        _downloadRate.Text = $"{down / seconds / 1024:F1} КиБ/с";
+        _uploadRate.Text = $"{up / seconds / 1024:F1} КиБ/с";
         _graph.Add(down / seconds, up / seconds);
         _processes.ItemsSource = lines;
-        if (_tabs?.SelectedIndex == 1) _connections.Update(s.Connections);
+        if (_pageIndex == 1) _connections.Update(s.Connections);
         _processLabel.IsVisible = s.Counter is null;
         _processes.IsVisible = s.Counter is null;
         _adapters.Text = s.Counter is null ? string.Join(Environment.NewLine, s.Adapters.Select(a => $"{a.Name} {(a.Up ? "Подключён" : "Отключён")}")) : "";
@@ -344,7 +460,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             _monitor.Running ? "Нет доступных счётчиков сетевых адаптеров." :
             $"Фильтрация активна. Не сопоставлено с процессом: {s.UnattributedBytes / 1024:N0} КиБ";
         _previous = s;
-        if (_tabs?.SelectedIndex == 2) RenderHistory();
+        if (_pageIndex == 2) RenderHistory();
     }
 
     private void RenderHistory()
@@ -360,6 +476,8 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         };
         _historyList.ItemsSource = _history.Since(start).GroupBy(e => e.Path)
             .Select(g => $"{g.Key}  ↓ {g.Sum(e => e.DownloadBytes) / 1048576.0:F2}  ↑ {g.Sum(e => e.UploadBytes) / 1048576.0:F2} МиБ").ToArray();
+        _noHistory.IsVisible = _historyList.ItemCount == 0;
+        _historyList.IsVisible = !_noHistory.IsVisible;
     }
 
     private async Task ProbeAsync()
@@ -392,6 +510,8 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _start.Content = "Запустить мониторинг";
         _status.Text = "Мониторинг остановлен";
         _empty.IsVisible = true;
+        _graph.Clear();
+        _downloadRate.Text = _uploadRate.Text = "—";
         MonitoringStopped?.Invoke();
     }
     public async ValueTask DisposeAsync()
