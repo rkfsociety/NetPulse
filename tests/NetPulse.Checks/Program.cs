@@ -15,6 +15,15 @@ static void Check(bool condition, string name)
 
 if (OperatingSystem.IsWindows())
 {
+    using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    listener.Start();
+    int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    var connections = WindowsConnectionTable.Read();
+    timer.Stop();
+    Check(connections.Any(c => c.Pid == Environment.ProcessId && c.State == "Listen" &&
+        ConnectionEndpoint.Parse(c.Local).Port == port), "TCP listener и PID из таблицы Windows");
+    Console.WriteLine($"Таблица Windows: {connections.Length} строк, {timer.Elapsed.TotalMilliseconds:F1} мс");
     Check(NetworkAdapters.Read() is not null, "Чтение физических и виртуальных адаптеров Windows");
     _ = NetworkAdapters.FindGateway();
     var passive = PassiveTrafficMonitor.Read(null);
@@ -23,6 +32,22 @@ if (OperatingSystem.IsWindows())
     if (passive.Counter is { } counter)
         Check(PassiveTrafficMonitor.Read(counter.Id).Counter?.Id == counter.Id, "Выбор сетевого адаптера");
 }
+Check(ConnectionEndpoint.Parse("[::1]:443") == new ConnectionEndpoint("::1", 443), "IPv6 endpoint");
+Check(ConnectionEndpoint.Parse("127.0.0.1:80") == new ConnectionEndpoint("127.0.0.1", 80), "IPv4 endpoint");
+Check(ConnectionDisplay.IsLocal(new("::1", 443), new HashSet<string>()) &&
+    !ConnectionDisplay.IsLocal(new("1.1.1.1", 443), new HashSet<string>()) &&
+    !ConnectionDisplay.IsLocal(new("-", 0), new HashSet<string>()), "Фильтр локальных соединений");
+var sampleConnection = new ConnectionInfo(42, "TCP", "127.0.0.1:80", "1.1.1.1:443")
+    { Application = "Browser", State = "Established" };
+Check(ConnectionDisplay.Matches(sampleConnection, "browser") && ConnectionDisplay.Matches(sampleConnection, "443") &&
+    ConnectionDisplay.Matches(sampleConnection, "established") && !ConnectionDisplay.Matches(sampleConnection, "missing"),
+    "Поиск соединений");
+var visibleRows = new System.Collections.ObjectModel.ObservableCollection<string> { "a", "b", "a", "c" };
+string[] nextRows = ["b", "a", "c", "a", "a", "d"];
+ConnectionDisplay.Reconcile(visibleRows, nextRows, visibleRows.Move);
+Check(visibleRows.SequenceEqual(nextRows), "Обновление таблицы с повторяющимися строками");
+ConnectionDisplay.Reconcile(visibleRows, new[] { "d", "b" }, visibleRows.Move);
+Check(visibleRows.SequenceEqual(new[] { "d", "b" }), "Удаление и перестановка строк");
 string diagnostic = Diagnostics.Describe("Сбор сводки мониторинга", new System.ComponentModel.Win32Exception(10043));
 Check(diagnostic.Contains("10043") && diagnostic.Contains("Сбор сводки"), "Код и этап ошибки");
 

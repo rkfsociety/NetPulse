@@ -33,7 +33,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly TrafficGraph _graph = new() { Height = 140 };
     private readonly ListBox _processes = new() { MaxHeight = 300 };
     private readonly TextBlock _processLabel = Label("Процессы (при фильтрации)");
-    private readonly ListBox _connections = new() { MaxHeight = 450 };
+    private readonly ConnectionsView _connections = new();
     private readonly ListBox _historyList = new() { MaxHeight = 450 };
     private readonly ListBox _rules = new() { MaxHeight = 240 };
     private readonly TextBlock _adapters = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
@@ -145,7 +145,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         var pages = new List<TabItem>
         {
                 Tab("Обзор", Stack(_empty, Label("Сетевой адаптер"), _adapterSelection, _rates, _graph, Label("Последние 60 секунд · синий — входящий, зелёный — исходящий"), _processLabel, _processes, _adapters)),
-                Tab("Соединения", _connections),
+                Tab("Соединения", new Border { Height = 480, Child = _connections }),
                 Tab("История", Stack(_period, _historyList)),
                 Tab("Задержка", Stack(Label("Узел для ICMP"), _host, _probeButton, _latency)),
                 Tab("Правила", Stack(Label("Режим"), _mode, Label("Общий предел входящего трафика, КиБ/с"), _globalDown,
@@ -336,7 +336,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _rates.Text = $"↓ {down / seconds / 1024:F1}  ↑ {up / seconds / 1024:F1} КиБ/с";
         _graph.Add(down / seconds, up / seconds);
         _processes.ItemsSource = lines;
-        _connections.ItemsSource = s.Connections.Select(c => $"{c.Protocol}  {(c.Pid == 0 ? "" : $"[{c.Pid}] ")} {c.Local} → {c.Remote}").ToArray();
+        if (_tabs?.SelectedIndex == 1) _connections.Update(s.Connections);
         _processLabel.IsVisible = s.Counter is null;
         _processes.IsVisible = s.Counter is null;
         _adapters.Text = s.Counter is null ? string.Join(Environment.NewLine, s.Adapters.Select(a => $"{a.Name} {(a.Up ? "Подключён" : "Отключён")}")) : "";
@@ -388,6 +388,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _probeStop?.Cancel();
         _previous = null;
         _history.ResetSession();
+        _connections.Update([]);
         _start.Content = "Запустить мониторинг";
         _status.Text = "Мониторинг остановлен";
         _empty.IsVisible = true;

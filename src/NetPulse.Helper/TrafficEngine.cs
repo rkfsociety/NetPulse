@@ -11,6 +11,7 @@ internal sealed class TrafficEngine : IDisposable
 {
     private readonly ConcurrentDictionary<FlowKey, (uint Pid, ulong Endpoint)> _flows = new();
     private volatile Dictionary<FlowKey, uint> _table = new();
+    private volatile ConnectionInfo[] _connectionRows = [];
     private readonly ConcurrentDictionary<uint, (string Path, long Down, long Up)> _counts = new();
     private readonly ConcurrentDictionary<uint, string> _paths = new();
     private readonly Channel<Packet> _packets = Channel.CreateBounded<Packet>(8192);
@@ -181,7 +182,9 @@ internal sealed class TrafficEngine : IDisposable
 
     private void RefreshTable()
     {
-        var rows = ConnectionTable.Read().ToArray();
+        var connections = WindowsConnectionTable.Read();
+        _connectionRows = connections;
+        var rows = ConnectionTable.Convert(connections);
         var next = new Dictionary<FlowKey, uint>();
         foreach (var row in rows) next[row.Key] = row.Pid;
         _table = next;
@@ -270,10 +273,12 @@ internal sealed class TrafficEngine : IDisposable
 
     public TrafficSnapshot Snapshot()
     {
-        var connections = _table.Concat(_flows.Select(p => new KeyValuePair<FlowKey, uint>(p.Key, p.Value.Pid)))
-            .Where(p => p.Key.RemotePort != 0).DistinctBy(p => p.Key)
-            .Select(p => new ConnectionInfo(p.Value, p.Key.Protocol == 6 ? "TCP" : "UDP",
-                $"{p.Key.LocalAddress}:{p.Key.LocalPort}", $"{p.Key.RemoteAddress}:{p.Key.RemotePort}")).ToArray();
+        var connections = _connectionRows.Select(c =>
+        {
+            string path = _paths.GetOrAdd(c.Pid, ResolvePath);
+            return c with { Path = Path.IsPathFullyQualified(path) ? path : null,
+                Application = Path.IsPathFullyQualified(path) ? Path.GetFileNameWithoutExtension(path) : path };
+        }).ToArray();
         if (Environment.TickCount64 >= _nextAdapterRead)
         {
             _adapters = NetworkAdapters.Read();

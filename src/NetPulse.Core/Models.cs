@@ -30,7 +30,12 @@ public sealed record TrafficSettings(TrafficMode Mode, long? DownloadBytesPerSec
 }
 
 public sealed record ProcessTraffic(uint Pid, string Path, long DownloadBytes, long UploadBytes);
-public sealed record ConnectionInfo(uint Pid, string Protocol, string Local, string Remote);
+public sealed record ConnectionInfo(uint Pid, string Protocol, string Local, string Remote)
+{
+    public string State { get; init; } = "";
+    public string? Application { get; init; }
+    public string? Path { get; init; }
+}
 public sealed record AdapterInfo(string Name, string Description, int Index, bool Up)
 {
     public string? Diagnostic { get; init; }
