@@ -43,7 +43,8 @@ function Assert-Registration([string]$expected) {
         'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
         'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall' |
         ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } |
-        Where-Object { $_.DisplayName -match ('^' + [regex]::Escape($Product) + '(?:\s+\d+\.\d+\.\d+)?$') })
+        Where-Object { $_.DisplayName -match ('^' + [regex]::Escape($Product) + '(?:\s|$)') })
+    foreach ($item in $entries) { Write-Host "Запись $($item.PSChildName): $($item.DisplayName)" }
     if ($entries.Count -ne 1) { throw "Найдено записей $Product — $($entries.Count)." }
     Write-Host "$Product DisplayVersion=$($entry.DisplayVersion); UninstallString=$uninstaller"
 }
