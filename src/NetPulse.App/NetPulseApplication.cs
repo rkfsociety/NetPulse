@@ -5,6 +5,7 @@ using Avalonia.Platform;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
 using Microsoft.Win32;
 using NetPulse.Core;
 using NetPulse.PulseModule;
@@ -42,11 +43,34 @@ public sealed class NetPulseApplication : Application
                 string temp = file + ".tmp";
                 await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(value));
                 File.Move(temp, file, true);
-            }, SetAutostart, ReleaseCheck.CheckAsync, ReleaseCheck.Open);
+            }, SetAutostart, ReleaseCheck.CheckAsync, ReleaseCheck.Open, ReleaseCheck.IsInstalled ? async release =>
+            {
+                await ReleaseCheck.InstallAsync(release);
+                _exit = true;
+                if (_view is not null) await _view.DisposeAsync();
+                _tray?.Dispose();
+                desktop.Shutdown();
+            } : null);
             using var iconStream = AssetLoader.Open(new Uri("avares://NetPulse.App/Assets/NetPulse.ico"));
             var icon = new WindowIcon(iconStream);
             var window = new Window { Title = "NetPulse", Icon = icon, Width = 1000, Height = 740, MinWidth = 640, MinHeight = 450, Content = _view };
             desktop.MainWindow = window;
+            var updateChecks = new CancellationTokenSource();
+            desktop.Exit += (_, _) => { updateChecks.Cancel(); updateChecks.Dispose(); };
+            window.Opened += async (_, _) =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), updateChecks.Token);
+                    while (!updateChecks.IsCancellationRequested)
+                    {
+                        if (_view?.AutomaticUpdatesEnabled == true)
+                            await Dispatcher.UIThread.InvokeAsync(() => _view.CheckForUpdatesAsync());
+                        await Task.Delay(TimeSpan.FromHours(12), updateChecks.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (updateChecks.IsCancellationRequested) { }
+            };
             var show = new NativeMenuItem("Открыть NetPulse");
             show.Click += (_, _) => { window.Show(); window.Activate(); };
             var exit = new NativeMenuItem("Выход");

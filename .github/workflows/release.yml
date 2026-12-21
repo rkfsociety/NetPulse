@@ -1,5 +1,8 @@
 name: Release NetPulse
 on:
+  push:
+    branches: [main]
+    paths: [Directory.Build.props]
   workflow_dispatch:
 permissions:
   contents: write
@@ -22,6 +25,20 @@ jobs:
       - name: Verify packages
         shell: pwsh
         run: ./scripts/verify-package.ps1
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
+          }
+      - name: Build installer
+        shell: pwsh
+        run: ./scripts/build-installer.ps1
+      - name: Test installer and reinstallation
+        shell: pwsh
+        run: ./scripts/test-installer.ps1 -SetupPath dist/NetPulse-Setup-x64.exe
       - name: Verify isolated module loading
         run: dotnet run --project tests/NetPulse.Checks -c Release --no-build -- --module publish/module/NetPulse.PulseModule.dll
       - name: Publish versioned release

@@ -6,8 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <AvaloniaResource Include="Assets/NetPulse.ico" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
     <PackageReference Include="PCPulse.Contracts" Version="1.0.0" />
     <ProjectReference Include="../NetPulse.PulseModule/NetPulse.PulseModule.csproj" />
   </ItemGroup>

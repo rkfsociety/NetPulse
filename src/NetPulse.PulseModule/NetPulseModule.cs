@@ -12,7 +12,7 @@ public sealed class NetPulseModule : IPulseModule
     private TrafficSnapshot? _snapshot;
 
     public PulseModuleDescriptor Descriptor { get; } = new("netpulse", "NetPulse",
-        "Мониторинг и управление сетевым трафиком", new Version(0, 1, 0), "1.0", PulsePlatform.Windows, true);
+        "Мониторинг и управление сетевым трафиком", typeof(NetPulseModule).Assembly.GetName().Version ?? new Version(0, 1, 0), "1.0", PulsePlatform.Windows, true);
 
     public async Task InitializeAsync(IPulseHostContext context, CancellationToken cancellationToken = default)
     {

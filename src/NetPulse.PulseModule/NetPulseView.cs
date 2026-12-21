@@ -35,6 +35,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly TextBox _host = new() { PlaceholderText = "IP или имя узла для ICMP" };
     private readonly CheckBox _block = new() { Content = "Блокировать доступ" };
     private readonly CheckBox _auto = new() { Content = "Запускать NetPulse при входе в Windows (сохраните настройки)" };
+    private readonly CheckBox _updates = new() { Content = "Автоматически проверять обновления", IsChecked = true };
     private readonly Button _start = new() { Content = "Запустить мониторинг" };
     private TrafficSettings _settings;
     private TrafficSnapshot? _previous;
@@ -43,6 +44,16 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private DateTimeOffset _lastSave;
 
     public event Action<TrafficSnapshot>? SnapshotReceived;
+    public bool AutomaticUpdatesEnabled => _settings.CheckForUpdates;
+    private Func<Task>? _checkUpdates;
+    private bool _checkingUpdates;
+    public async Task CheckForUpdatesAsync()
+    {
+        if (_checkUpdates is null || _checkingUpdates) return;
+        _checkingUpdates = true;
+        try { await Guard(_checkUpdates); }
+        finally { _checkingUpdates = false; }
+    }
 
     public async Task StartMonitoringAsync()
     {
@@ -56,12 +67,13 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
 
     public NetPulseView(TrafficSettings settings, string dataDirectory, Func<string, Task> launch,
         Func<TrafficSettings, Task> save, Action<bool>? autostart = null, Func<Task<Uri?>>? checkUpdates = null,
-        Action<Uri>? openRelease = null)
+        Action<Uri>? openRelease = null, Func<Uri, Task>? installUpdate = null)
     {
         _settings = settings;
         _launch = launch;
         _save = save;
         _autostart = autostart;
+        _updates.IsChecked = settings.CheckForUpdates;
         _history = new TrafficHistory(Path.Combine(dataDirectory, "history.json"));
         _client.Snapshot += s => Dispatcher.UIThread.Post(() => Receive(s));
         _probeButton = Button("Начать проверку", ProbeAsync);
@@ -91,12 +103,23 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             Uri? release = null;
             var open = Button("Открыть страницу релиза", () => { if (release is not null) openRelease(release); return Task.CompletedTask; });
             open.IsEnabled = false;
-            pages.Add(Tab("О программе", Stack(Label("NetPulse 0.1.0"), Button("Проверить обновления", async () =>
+            var install = Button("Скачать и установить обновление", async () =>
+            {
+                if (release is not null && installUpdate is not null) await installUpdate(release);
+            });
+            install.IsEnabled = false;
+            var version = typeof(NetPulseView).Assembly.GetName().Version;
+            _checkUpdates = async () =>
             {
                 release = await checkUpdates();
                 open.IsEnabled = release is not null;
+                install.IsEnabled = release is not null && installUpdate is not null;
                 _status.Text = release is null ? "Новая версия не найдена" : "Доступна новая версия";
-            }), open)));
+            };
+            pages.Add(Tab("О программе", Stack(Label($"NetPulse {version?.ToString(3)}"),
+                Button("Проверить обновления", CheckForUpdatesAsync), install, open)));
+            _updates.Click += async (_, _) => await Guard(SaveAsync);
+            pages.Add(Tab("Обновления", Stack(_updates)));
         }
         var tabs = new TabControl { ItemsSource = pages };
         _period.SelectionChanged += (_, _) => RenderHistory();
@@ -166,11 +189,11 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     {
         var next = _settings with { Mode = (TrafficMode)Math.Max(0, _mode.SelectedIndex),
             DownloadBytesPerSecond = ParseRate(_globalDown.Text), UploadBytesPerSecond = ParseRate(_globalUp.Text),
-            Autostart = _auto.IsChecked == true };
+            Autostart = _auto.IsChecked == true, CheckForUpdates = _updates.IsChecked == true };
         next.Validate();
         if (_client.Running) await _client.UpdateAsync(next);
         await _save(next);
-        _autostart?.Invoke(next.Autostart);
+        if (next.Autostart != _settings.Autostart) _autostart?.Invoke(next.Autostart);
         _settings = next;
         _status.Text = "Настройки сохранены";
     }

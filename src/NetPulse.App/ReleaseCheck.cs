@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -7,25 +9,91 @@ namespace NetPulse.App;
 
 internal static partial class ReleaseCheck
 {
-    [GeneratedRegex(@"^v(\d+)\.(\d+)\.(\d+)$")]
+    private static readonly HttpClient Client = CreateClient();
+    private const string Repository = "https://github.com/rkfsociety/NetPulse";
+    private const string SetupName = "NetPulse-Setup-x64.exe";
+
+    private static HttpClient CreateClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("NetPulse", "1.0"));
+        return client;
+    }
+
+    [GeneratedRegex(@"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant)]
     private static partial Regex TagPattern();
+
+    public static bool IsInstalled => File.Exists(Path.Combine(AppContext.BaseDirectory, "netpulse-install.ini"));
 
     public static async Task<Uri?> CheckAsync()
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("NetPulse", "0.1.0"));
-        using var response = await http.GetAsync("https://api.github.com/repos/rkfsociety/NetPulse/releases/latest");
+        using var response = await Client.GetAsync("https://api.github.com/repos/rkfsociety/NetPulse/releases/latest");
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         using var json = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
         string tag = json.RootElement.GetProperty("tag_name").GetString() ?? "";
-        var match = TagPattern().Match(tag);
-        if (!match.Success || !Version.TryParse(tag[1..], out var latest))
+        if (!TagPattern().IsMatch(tag) || !Version.TryParse(tag[1..], out var latest))
             throw new InvalidDataException("Некорректная версия релиза.");
         var current = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0);
         return latest > new Version(current.Major, current.Minor, Math.Max(0, current.Build))
-            ? new Uri("https://github.com/rkfsociety/NetPulse/releases/tag/" + tag) : null;
+            ? new Uri(Repository + "/releases/tag/" + tag) : null;
     }
 
-    public static void Open(Uri uri) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri)
-    { UseShellExecute = true });
+    public static async Task InstallAsync(Uri release)
+    {
+        if (!IsInstalled) throw new InvalidOperationException("Для Portable доступно ручное обновление со страницы релиза.");
+        string tag = release.Segments.Last();
+        if (release.AbsoluteUri != Repository + "/releases/tag/" + tag || !TagPattern().IsMatch(tag))
+            throw new InvalidDataException("Некорректный адрес релиза.");
+        string url = Repository + "/releases/download/" + tag + "/" + SetupName;
+        string checksum = (await Client.GetStringAsync(url + ".sha256")).Trim().Split(' ', '\t')[0];
+        if (!Regex.IsMatch(checksum, @"\A[0-9a-fA-F]{64}\z", RegexOptions.CultureInvariant))
+            throw new InvalidDataException("Некорректная контрольная сумма.");
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "NetPulse", "updates", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string file = Path.Combine(directory, SetupName);
+        try
+        {
+            using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            response.EnsureSuccessStatusCode();
+            const long limit = 512L * 1024 * 1024;
+            if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("Пакет слишком велик.");
+            await using (var source = await response.Content.ReadAsStreamAsync())
+            await using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                byte[] buffer = new byte[81920];
+                long total = 0;
+                int count;
+                while ((count = await source.ReadAsync(buffer)) != 0)
+                {
+                    if ((total += count) > limit) throw new InvalidDataException("Пакет слишком велик.");
+                    await output.WriteAsync(buffer.AsMemory(0, count));
+                }
+            }
+            await using (var stream = File.OpenRead(file))
+            {
+                if (!Convert.ToHexString(await SHA256.HashDataAsync(stream)).Equals(checksum, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Контрольная сумма установщика не совпала.");
+            }
+            var start = new ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true };
+            foreach (string argument in new[] { "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=" + AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar) })
+                start.ArgumentList.Add(argument);
+            _ = Process.Start(start) ?? throw new IOException("Не удалось запустить установщик.");
+        }
+        catch
+        {
+            if (File.Exists(file)) File.Delete(file);
+            Directory.Delete(directory);
+            throw;
+        }
+    }
+
+    public static void Open(Uri uri)
+    {
+        if (uri.Scheme != "https" || uri.Host != "github.com" ||
+            !uri.AbsoluteUri.StartsWith(Repository + "/releases/tag/", StringComparison.Ordinal))
+            throw new InvalidDataException("Некорректный адрес релиза.");
+        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+    }
 }

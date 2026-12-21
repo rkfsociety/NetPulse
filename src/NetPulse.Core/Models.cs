@@ -7,7 +7,7 @@ public sealed record AppRule(string Path, bool Block = false, long? DownloadByte
     long? UploadBytesPerSecond = null, TrafficPriority Priority = TrafficPriority.Normal);
 
 public sealed record TrafficSettings(TrafficMode Mode, long? DownloadBytesPerSecond,
-    long? UploadBytesPerSecond, AppRule[] Rules, bool Autostart = false)
+    long? UploadBytesPerSecond, AppRule[] Rules, bool Autostart = false, bool CheckForUpdates = true)
 {
     public static TrafficSettings Default => new(TrafficMode.Automatic, null, null, []);
 
