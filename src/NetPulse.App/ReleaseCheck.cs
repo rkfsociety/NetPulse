@@ -11,7 +11,7 @@ internal static partial class ReleaseCheck
 {
     private static readonly HttpClient Client = CreateClient();
     private const string Repository = "https://github.com/rkfsociety/NetPulse";
-    private const string SetupName = "NetPulse-Setup-x64.exe";
+    private const string SetupName = "NetPulse-win-x64.zip";
 
     private static HttpClient CreateClient()
     {
@@ -41,12 +41,21 @@ internal static partial class ReleaseCheck
 
     public static async Task InstallAsync(Uri release)
     {
-        if (!IsInstalled) throw new InvalidOperationException("Для Portable доступно ручное обновление со страницы релиза.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var ct = timeout.Token;
         string tag = release.Segments.Last();
         if (release.AbsoluteUri != Repository + "/releases/tag/" + tag || !TagPattern().IsMatch(tag))
             throw new InvalidDataException("Некорректный адрес релиза.");
         string url = Repository + "/releases/download/" + tag + "/" + SetupName;
-        string checksum = (await Client.GetStringAsync(url + ".sha256")).Trim().Split(' ', '\t')[0];
+        using var checksumResponse = await Client.GetAsync(url + ".sha256", HttpCompletionOption.ResponseHeadersRead, ct);
+        checksumResponse.EnsureSuccessStatusCode();
+        await using var checksumStream = await checksumResponse.Content.ReadAsStreamAsync(ct);
+        using var checksumReader = new StreamReader(checksumStream);
+        char[] checksumBuffer = new char[1025];
+        int checksumLength = await checksumReader.ReadBlockAsync(checksumBuffer.AsMemory(), ct);
+        if (checksumLength > 1024) throw new InvalidDataException("Файл контрольной суммы слишком велик.");
+        string checksum = new string(checksumBuffer, 0, checksumLength).Trim()
+            .Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
         if (!Regex.IsMatch(checksum, @"\A[0-9a-fA-F]{64}\z", RegexOptions.CultureInvariant))
             throw new InvalidDataException("Некорректная контрольная сумма.");
         string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -55,20 +64,20 @@ internal static partial class ReleaseCheck
         string file = Path.Combine(directory, SetupName);
         try
         {
-            using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
             response.EnsureSuccessStatusCode();
             const long limit = 512L * 1024 * 1024;
             if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("Пакет слишком велик.");
-            await using (var source = await response.Content.ReadAsStreamAsync())
+            await using (var source = await response.Content.ReadAsStreamAsync(ct))
             await using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 byte[] buffer = new byte[81920];
                 long total = 0;
                 int count;
-                while ((count = await source.ReadAsync(buffer)) != 0)
+                while ((count = await source.ReadAsync(buffer, ct)) != 0)
                 {
                     if ((total += count) > limit) throw new InvalidDataException("Пакет слишком велик.");
-                    await output.WriteAsync(buffer.AsMemory(0, count));
+                    await output.WriteAsync(buffer.AsMemory(0, count), ct);
                 }
             }
             await using (var stream = File.OpenRead(file))
@@ -76,16 +85,15 @@ internal static partial class ReleaseCheck
                 if (!Convert.ToHexString(await SHA256.HashDataAsync(stream)).Equals(checksum, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Контрольная сумма установщика не совпала.");
             }
-            var start = new ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true };
-            foreach (string argument in new[] { "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=" + AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar) })
-                start.ArgumentList.Add(argument);
-            _ = Process.Start(start) ?? throw new IOException("Не удалось запустить установщик.");
+            var payload = PortableUpdater.Extract(file, Path.Combine(directory, "payload"),
+                "NetPulse.App.exe", "helper/NetPulse.Helper.exe");
+            PortableUpdater.ValidateVersion(payload, "NetPulse.App.exe", Version.Parse(tag[1..]));
+            PortableUpdater.ValidateVersion(payload, "helper/NetPulse.Helper.exe", Version.Parse(tag[1..]));
+            PortableUpdater.Apply(payload);
         }
-        catch
+        finally
         {
-            if (File.Exists(file)) File.Delete(file);
-            Directory.Delete(directory);
-            throw;
+            Directory.Delete(directory, recursive: true);
         }
     }
 

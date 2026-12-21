@@ -43,18 +43,19 @@ public sealed class NetPulseApplication : Application
                 string temp = file + ".tmp";
                 await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(value));
                 File.Move(temp, file, true);
-            }, SetAutostart, ReleaseCheck.CheckAsync, ReleaseCheck.Open, ReleaseCheck.IsInstalled ? async release =>
+            }, SetAutostart, ReleaseCheck.CheckAsync, ReleaseCheck.Open, async release =>
             {
                 await ReleaseCheck.InstallAsync(release);
                 _exit = true;
                 if (_view is not null) await _view.DisposeAsync();
                 _tray?.Dispose();
                 desktop.Shutdown();
-            } : null);
+            });
             using var iconStream = AssetLoader.Open(new Uri("avares://NetPulse.App/Assets/NetPulse.ico"));
             var icon = new WindowIcon(iconStream);
             var window = new Window { Title = "NetPulse", Icon = icon, Width = 1000, Height = 740, MinWidth = 640, MinHeight = 450, Content = _view };
             desktop.MainWindow = window;
+            window.Opened += (_, _) => PortableUpdater.ConfirmStartup(Environment.GetCommandLineArgs());
             var updateChecks = new CancellationTokenSource();
             desktop.Exit += (_, _) => { updateChecks.Cancel(); updateChecks.Dispose(); };
             window.Opened += async (_, _) =>

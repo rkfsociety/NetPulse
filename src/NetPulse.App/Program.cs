@@ -8,6 +8,7 @@ internal static class Program
     public static void Main(string[] args)
     {
         if (!OperatingSystem.IsWindows()) return;
+        if (PortableUpdater.RecoverIfNeeded(args)) return;
         Build().StartWithClassicDesktopLifetime(args);
     }
 

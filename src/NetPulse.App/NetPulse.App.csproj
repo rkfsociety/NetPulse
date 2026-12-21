@@ -20,4 +20,7 @@
     </ItemGroup>
     <Copy SourceFiles="@(HelperFiles)" DestinationFolder="$(OutDir)helper" SkipUnchangedFiles="true" />
   </Target>
+  <ItemGroup>
+    <EmbeddedResource Include="../../scripts/apply-update.ps1" LogicalName="NetPulse.ApplyUpdate.ps1" />
+  </ItemGroup>
 </Project>

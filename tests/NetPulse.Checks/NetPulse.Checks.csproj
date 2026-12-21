@@ -6,6 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/NetPulse.App/PortableUpdater.cs" Link="PortableUpdater.cs" />
     <ProjectReference Include="../../src/NetPulse.Core/NetPulse.Core.csproj" />
     <ProjectReference Include="../../src/NetPulse.Helper/NetPulse.Helper.csproj" />
     <ProjectReference Include="../../src/NetPulse.PulseModule/NetPulse.PulseModule.csproj" />

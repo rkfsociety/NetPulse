@@ -13,6 +13,25 @@ static void Check(bool condition, string name)
     Console.WriteLine("OK " + name);
 }
 
+var updateRoot = Directory.CreateTempSubdirectory("netpulse-update-test-").FullName;
+try
+{
+    var archive = Path.Combine(updateRoot, "update.zip");
+    using (var zip = System.IO.Compression.ZipFile.Open(archive, System.IO.Compression.ZipArchiveMode.Create))
+    {
+        foreach (var name in new[] { "NetPulse.App.exe", "../settings.json" })
+        {
+            using var stream = zip.CreateEntry(name).Open();
+            stream.WriteByte(42);
+        }
+    }
+    bool archiveRejected = false;
+    try { NetPulse.App.PortableUpdater.Extract(archive, Path.Combine(updateRoot, "payload"), "NetPulse.App.exe"); }
+    catch (InvalidDataException) { archiveRejected = true; }
+    Check(archiveRejected && !File.Exists(Path.Combine(updateRoot, "settings.json")), "Архив с выходом за каталог отклонён");
+}
+finally { Directory.Delete(updateRoot, recursive: true); }
+
 var ipv4 = new byte[24];
 ipv4[0] = 0x45; ipv4[9] = 6;
 new byte[] { 10, 0, 0, 1, 1, 1, 1, 1, 0x12, 0x34, 0, 80 }.CopyTo(ipv4, 12);
