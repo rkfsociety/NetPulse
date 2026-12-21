@@ -46,6 +46,12 @@ internal static partial class ReleaseCheck
         string tag = release.Segments.Last();
         if (release.AbsoluteUri != Repository + "/releases/tag/" + tag || !TagPattern().IsMatch(tag))
             throw new InvalidDataException("Некорректный адрес релиза.");
+        if (PulseInstallation.InstalledUpdate.IsInstalled("038D459A-5E74-4935-938F-7C0651C78D45"))
+        {
+            PulseInstallation.InstalledUpdate.Start("NetPulse", "038D459A-5E74-4935-938F-7C0651C78D45",
+                "NetPulse-Setup-x64.exe", "NetPulse.App.exe", Version.Parse(tag[1..]));
+            return;
+        }
         string url = Repository + "/releases/download/" + tag + "/" + SetupName;
         using var checksumResponse = await Client.GetAsync(url + ".sha256", HttpCompletionOption.ResponseHeadersRead, ct);
         checksumResponse.EnsureSuccessStatusCode();

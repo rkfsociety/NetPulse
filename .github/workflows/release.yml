@@ -40,6 +40,12 @@ jobs:
       - name: Test installer and reinstallation
         shell: pwsh
         run: ./scripts/test-installer.ps1 -SetupPath dist/NetPulse-Setup-x64.exe
+      - name: Test isolated Inno lifecycle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-inno-lifecycle.ps1 -Product NetPulse -AppId 038D459A-5E74-4935-938F-7C0651C78D45 -SetupPath dist/NetPulse-Setup-x64.exe -Executable NetPulse.App.exe
+
       - name: Verify isolated module loading
         run: dotnet run --project tests/NetPulse.Checks -c Release --no-build -- --module publish/module/NetPulse.PulseModule.dll
       - name: Wait for Windows CI

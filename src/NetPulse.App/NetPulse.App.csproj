@@ -23,4 +23,5 @@
   <ItemGroup>
     <EmbeddedResource Include="../../scripts/apply-update.ps1" LogicalName="NetPulse.ApplyUpdate.ps1" />
   </ItemGroup>
+  <ItemGroup><EmbeddedResource Include="../../scripts/installed-update.ps1" LogicalName="Pulse.InstalledUpdate.ps1" /></ItemGroup>
 </Project>
