@@ -12,14 +12,14 @@ namespace NetPulse.PulseModule;
 
 public sealed class NetPulseView : UserControl, IAsyncDisposable
 {
-    private static readonly IBrush Surface = Brush.Parse("#202124");
-    private static readonly IBrush Card = Brush.Parse("#292B2F");
-    private static readonly IBrush Line = Brush.Parse("#3B3E44");
-    private static readonly IBrush Accent = Brush.Parse("#83B8FF");
-    private static readonly IBrush Muted = Brush.Parse("#B3B8C2");
+    private static readonly IBrush Surface = Brush.Parse("#0A1017");
+    private static readonly IBrush Card = Brush.Parse("#C8152533");
+    private static readonly IBrush Line = Brush.Parse("#3A354A5D");
+    private static readonly IBrush Accent = Brush.Parse("#38BDF8");
+    private static readonly IBrush Muted = Brush.Parse("#94A3B8");
     private static readonly IBrush DownloadColor = Brush.Parse("#38BDF8");
     private static readonly IBrush UploadColor = Brush.Parse("#2DD4BF");
-    private static readonly IBrush Ink = Brush.Parse("#F2F3F5");
+    private static readonly IBrush Ink = Brush.Parse("#F1F5F9");
     private readonly TrafficClient _client = new();
     private readonly PassiveTrafficMonitor _monitor = new();
     private readonly ComboBox _adapterSelection = new() { PlaceholderText = "Адаптер появится после запуска" };
@@ -226,8 +226,9 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         for (int i = 0; i < pages.Count; i++)
         {
             int index = i;
-            var link = new Button { Content = pages[i].Title, Padding = new Thickness(12, 7),
-                CornerRadius = new CornerRadius(6) };
+            var icon = i switch { 0 => "⌂", 1 => "◌", 2 => "◷", 3 => "⌁", _ => "⚙" };
+            var link = new Button { Content = $"{icon}  {pages[i].Title}", Padding = new Thickness(12, 8),
+                CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), BorderBrush = Line };
             link.Click += (_, _) => SelectPage(index);
             links.Add(link);
             var indicator = new Border { Height = 2, CornerRadius = new CornerRadius(1) };
@@ -300,7 +301,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private static Border Panel(Control content) => new()
     {
         Background = Card, BorderBrush = Line, BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(8), Padding = new Thickness(12), Child = content
+        CornerRadius = new CornerRadius(14), Padding = new Thickness(14), Child = content
     };
 
     private static TextBlock Label(string text) => new() { Text = text, Foreground = Muted, TextWrapping = TextWrapping.Wrap };

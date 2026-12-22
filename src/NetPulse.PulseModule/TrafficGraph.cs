@@ -8,10 +8,11 @@ namespace NetPulse.PulseModule;
 internal sealed class TrafficGraph : Control
 {
     private readonly Queue<(double Down, double Up)> _samples = new();
-    private static readonly Pen Grid = new(new SolidColorBrush(Color.Parse("#3B3E44")), 1);
+    private static readonly Pen Grid = new(new SolidColorBrush(Color.Parse("#303B4B58")), 1);
     private static readonly Pen Download = new(new SolidColorBrush(Color.Parse("#38BDF8")), 2);
     private static readonly Pen Upload = new(new SolidColorBrush(Color.Parse("#2DD4BF")), 2);
     private static readonly IBrush Caption = new SolidColorBrush(Color.Parse("#B3B8C2"));
+    private static readonly IBrush DownloadFill = new SolidColorBrush(Color.Parse("#2638BDF8"));
 
     public void Add(double down, double up)
     {
@@ -67,6 +68,16 @@ internal sealed class TrafficGraph : Control
         double X(int index) => left + plotWidth * (60 - samples.Length + index) / 59;
         for (int i = 1; i < samples.Length; i++)
         {
+            var area = new StreamGeometry();
+            using (var fill = area.Open())
+            {
+                fill.BeginFigure(new Point(X(i - 1), top + plotHeight), false);
+                fill.LineTo(new Point(X(i - 1), Y(samples[i - 1].Down)));
+                fill.LineTo(new Point(X(i), Y(samples[i].Down)));
+                fill.LineTo(new Point(X(i), top + plotHeight));
+                fill.EndFigure(true);
+            }
+            context.DrawGeometry(DownloadFill, null, area);
             context.DrawLine(Download, new Point(X(i - 1), Y(samples[i - 1].Down)), new Point(X(i), Y(samples[i].Down)));
             context.DrawLine(Upload, new Point(X(i - 1), Y(samples[i - 1].Up)), new Point(X(i), Y(samples[i].Up)));
         }
