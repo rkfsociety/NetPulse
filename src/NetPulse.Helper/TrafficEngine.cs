@@ -33,7 +33,11 @@ internal sealed class TrafficEngine : IDisposable
     private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
-    private sealed record Packet(byte[] Bytes, int Length, DivertAddress Address, uint Pid, string Path);
+    private sealed record Packet(PacketBuffer Buffer, DivertAddress Address, uint Pid, string Path)
+    {
+        public byte[] Bytes => Buffer.Bytes;
+        public int Length => Buffer.Length;
+    }
 
     public void Start()
     {
@@ -117,17 +121,27 @@ internal sealed class TrafficEngine : IDisposable
                 if (pid != 0)
                     _counts.AddOrUpdate(pid, (path, down, up), (_, old) => old.Path == path
                         ? (path, old.Down + down, old.Up + up) : (path, down, up));
-                // Рекомендация 2: буфер пакета берётся из ArrayPool и возвращается после отправки.
-                byte[] bytes = System.Buffers.ArrayPool<byte>.Shared.Rent((int)length);
-                buffer.AsSpan(0, (int)length).CopyTo(bytes);
-                var packet = new Packet(bytes, (int)length, address, pid, path);
-                // При переполнении очереди ждём свободного места, сохраняя порядок пакетов.
+                // После успешно завершённой записи владение буфером переходит планировщику.
+                var packet = new Packet(new PacketBuffer(buffer.AsSpan(0, (int)length)), address, pid, path);
+                bool acquired = false;
                 try
                 {
                     _capacity.Wait(_stop.Token);
+                    acquired = true;
                     _packets.Writer.WriteAsync(packet, _stop.Token).AsTask().GetAwaiter().GetResult();
                 }
-                catch (OperationCanceledException) { Send(packet); break; }
+                catch (OperationCanceledException)
+                {
+                    if (acquired) _capacity.Release();
+                    Send(packet);
+                    break;
+                }
+                catch
+                {
+                    if (acquired) _capacity.Release();
+                    Return(packet);
+                    throw;
+                }
             }
         }
     }
@@ -259,12 +273,19 @@ internal sealed class TrafficEngine : IDisposable
         catch (OperationCanceledException) { }
         finally
         {
-            foreach (var queue in queues.Values) while (queue.TryDequeue(out var packet)) Send(packet);
-            while (_packets.Reader.TryRead(out var packet)) Send(packet);
+            foreach (var queue in queues.Values) while (queue.TryDequeue(out var packet)) FlushPacket(packet);
+            while (_packets.Reader.TryRead(out var packet)) FlushPacket(packet);
         }
     }
 
-    private static void Return(Packet packet) => System.Buffers.ArrayPool<byte>.Shared.Return(packet.Bytes);
+    private static void Return(Packet packet) => packet.Buffer.Dispose();
+
+    private void FlushPacket(Packet packet)
+    {
+        try { Send(packet); }
+        catch (Exception ex) { _error ??= Diagnostics.Describe("Завершение очереди пакетов", ex); }
+        finally { _capacity.Release(); }
+    }
 
     private unsafe void Send(Packet packet)
     {
@@ -305,19 +326,30 @@ internal sealed class TrafficEngine : IDisposable
         if (_flow != 0) WinDivert.WinDivertShutdown(_flow, 1);
         if (_socket != 0) WinDivert.WinDivertShutdown(_socket, 1);
         if (_network != 0) WinDivert.WinDivertShutdown(_network, 1);
-        try { Task.WaitAll(_tasks.ToArray(), TimeSpan.FromSeconds(5)); } catch (AggregateException ex) { _error = ex.Message; }
+        bool workersStopped;
+        try { workersStopped = Task.WaitAll(_tasks.ToArray(), TimeSpan.FromSeconds(5)); }
+        catch (AggregateException ex) { _error = ex.Message; workersStopped = _tasks.All(task => task.IsCompleted); }
+        if (workersStopped)
+        {
+            // Отмена могла прийти сразу после последнего чтения планировщика.
+            while (_packets.Reader.TryRead(out var packet)) FlushPacket(packet);
+        }
+        else _error ??= "Рабочие задачи не завершились за отведённое время.";
         if (_flow != 0) WinDivert.WinDivertClose(_flow);
         if (_socket != 0) WinDivert.WinDivertClose(_socket);
         if (_network != 0) WinDivert.WinDivertClose(_network);
         // Рекомендация 9: детерминированный сброс после отказа драйвера — повторный запуск
         // не наследует частичные сопоставления, счётчики и списки адаптеров.
-        _flows.Clear();
-        _table = new();
-        _connectionRows = [];
-        _counts.Clear();
-        _paths.Clear();
-        _adapters = [];
-        _nextAdapterRead = 0;
-        Interlocked.Exchange(ref _unknown, 0);
+        if (workersStopped)
+        {
+            _flows.Clear();
+            _table = new();
+            _connectionRows = [];
+            _counts.Clear();
+            _paths.Clear();
+            _adapters = [];
+            _nextAdapterRead = 0;
+            Interlocked.Exchange(ref _unknown, 0);
+        }
     }
 }

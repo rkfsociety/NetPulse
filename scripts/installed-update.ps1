@@ -13,6 +13,23 @@ $logs = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ($Produ
 function Write-UpdateLog([string]$message) {
     [IO.File]::AppendAllText((Join-Path $logs 'installed-update.log'), "[$([DateTime]::UtcNow.ToString('o'))] $message`r`n")
 }
+# Установщик и откат используют один набор фаз; только проверенный выпуск
+# может быть запущен после ошибки, а работающий Inno Setup не прерываем повторно.
+$updatePhase = 'idle'
+function Set-UpdatePhase([string]$next) {
+    $allowed = @{
+        idle = @('download')
+        download = @('verify')
+        verify = @('install')
+        install = @('await-startup', 'rollback')
+        'await-startup' = @('complete', 'rollback')
+        rollback = @('complete')
+        complete = @()
+    }
+    if ($next -notin $allowed[$script:updatePhase]) { throw "Некорректный переход обновления: $script:updatePhase -> $next." }
+    $script:updatePhase = $next
+    Write-UpdateLog "phase=$next"
+}
 # Windows PowerShell 5.1 runs on .NET Framework, which lacks IsPathFullyQualified.
 function Test-AbsoluteWindowsPath([string]$path) {
     return ![string]::IsNullOrWhiteSpace($path) -and $path -match '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+(?:[\\/]|$))'
@@ -77,6 +94,7 @@ function Invoke-Setup([string]$file) {
     } finally { $process.Dispose() }
 }
 $started = $false
+$rollbackVerified = $false
 $child = $null
 $setupRunning = $false
 $parentExited = $false
@@ -94,10 +112,13 @@ try {
     [IO.Directory]::CreateDirectory($work) | Out-Null
     $oldSetup = Join-Path $work 'previous.exe'
     $newSetup = Join-Path $work 'new.exe'
+    Set-UpdatePhase 'download'
     Save-VerifiedSetup $previous $oldSetup
     Write-UpdateLog "Предыдущий установщик проверен."
     Save-VerifiedSetup $Version $newSetup $SetupPath
+    Set-UpdatePhase 'verify'
     Write-UpdateLog "Установщик $Version скачан, SHA-256 подтверждён."
+    Set-UpdatePhase 'install'
     $started = $true
     Write-UpdateLog "Запускаю Inno Setup для $Version."
     Invoke-Setup $newSetup
@@ -109,8 +130,10 @@ try {
         $fileVersion.FileMinorPart -ne ([version]$Version).Minor -or
         $fileVersion.FileBuildPart -ne ([version]$Version).Build) { throw 'Версия исполняемого файла не обновилась.' }
     Write-UpdateLog "Регистрация и файл подтверждены: $Version."
+    Set-UpdatePhase 'await-startup'
     $child = Start-Process -FilePath (Join-Path $target $Executable) -PassThru
     if ($child.WaitForExit(10000)) { throw 'Новая версия завершилась при запуске.' }
+    Set-UpdatePhase 'complete'
     Write-UpdateLog "Обновление $previous -> $Version завершено, новый процесс PID $($child.Id)."
     $failureFile = Join-Path $logs "failed-update-version.txt"
     if ([IO.File]::Exists($failureFile)) { [IO.File]::Delete($failureFile) }
@@ -119,15 +142,25 @@ try {
     if ($locked -and $parentExited) {
         try { [IO.File]::WriteAllText((Join-Path $logs "failed-update-version.txt"), $Version) } catch { Write-UpdateLog "Не удалось сохранить состояние ошибки: $($_.Exception.Message)" }
     }
-    if ($started -and !$setupRunning) {
+    if ($started -and !$setupRunning -and $updatePhase -ne 'complete') {
         try {
-            if ($child -and !$child.HasExited) { $child.Kill(); $child.WaitForExit(10000) | Out-Null }
+            Set-UpdatePhase 'rollback'
+            if ($child -and !$child.HasExited) {
+                $child.Kill()
+                if (!$child.WaitForExit(10000)) { throw 'Не удалось остановить новую версию.' }
+            }
             Invoke-Setup $oldSetup
             if ((Get-Registration).DisplayVersion -ne $previous) { throw 'Версия регистрации не восстановлена.' }
+            $restored = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $target $Executable))
+            if ($restored.FileMajorPart -ne ([version]$previous).Major -or
+                $restored.FileMinorPart -ne ([version]$previous).Minor -or
+                $restored.FileBuildPart -ne ([version]$previous).Build) { throw 'Версия исполняемого файла не восстановлена.' }
+            $rollbackVerified = $true
+            Set-UpdatePhase 'complete'
             Write-UpdateLog "Восстановлена версия $previous."
         } catch { Write-UpdateLog "Ошибка восстановления: $($_.Exception.Message)" }
     }
-    if ($parentExited -and !$setupRunning -and [IO.File]::Exists((Join-Path $target $Executable))) {
+    if ($parentExited -and !$setupRunning -and (!$started -or $rollbackVerified) -and [IO.File]::Exists((Join-Path $target $Executable))) {
         try { Start-Process -FilePath (Join-Path $target $Executable) } catch { Write-UpdateLog "Ошибка запуска: $($_.Exception.Message)" }
     }
     exit 1

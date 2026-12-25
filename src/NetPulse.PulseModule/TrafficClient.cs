@@ -36,8 +36,6 @@ internal sealed class TrafficClient : IAsyncDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(35));
             await pipe.WaitForConnectionAsync(timeout.Token);
             _writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            // Рекомендация 6: клиент объявляет версию протокола IPC первым кадром.
-            await _writer.WriteLineAsync(IpcProtocol.Hello(IpcProtocol.SupportedVersion));
             await UpdateAsync(settings);
             _ = ReadLoop(pipe, stop);
         }
@@ -53,7 +51,7 @@ internal sealed class TrafficClient : IAsyncDisposable
     {
         settings.Validate();
         await _writeGate.WaitAsync();
-        try { if (_writer is not null) await _writer.WriteLineAsync(JsonSerializer.Serialize(settings)); }
+        try { if (_writer is not null) await _writer.WriteLineAsync(IpcProtocol.WriteSettings(settings)); }
         finally { _writeGate.Release(); }
     }
 

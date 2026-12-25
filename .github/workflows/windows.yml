@@ -16,7 +16,8 @@ jobs:
       - name: Whitespace check (git diff --check)
         shell: pwsh
         run: |
-          $base = if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:GITHUB_BASE_REF) { "origin/$env:GITHUB_BASE_REF" } else { 'HEAD^' }
+          $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+          $base = if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:GITHUB_BASE_REF) { "origin/$env:GITHUB_BASE_REF" } elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $event.before -and $event.before -notmatch '^0+$') { $event.before } else { 'HEAD^' }
           git rev-parse --verify --quiet $base | Out-Null
           if ($LASTEXITCODE -ne 0) { Write-Host 'Базовый коммит недоступен — проверка пропущена.'; exit 0 }
           git diff --check $base HEAD

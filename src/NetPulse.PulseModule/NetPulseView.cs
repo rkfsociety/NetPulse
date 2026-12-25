@@ -21,7 +21,11 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private static readonly IBrush UploadColor = Brush.Parse("#2DD4BF");
     private static readonly IBrush Ink = Brush.Parse("#F1F5F9");
     private readonly TrafficClient _client = new();
-    private readonly PassiveTrafficMonitor _monitor = new();
+    private readonly PassiveTrafficMonitor _monitor;
+    private readonly DiagnosticLog _log;
+    private readonly SemaphoreSlim _settingsGate = new(1, 1);
+    private bool _renderingAdapters;
+    private TrafficSettings _persistedSettings;
     private readonly ComboBox _adapterSelection = new() { PlaceholderText = "Адаптер появится после запуска" };
     private string[] _adapterIds = [];
     private readonly CheckBox _allowFiltering = new() { Content = "Понимаю, что фильтрация может нарушить работу VPN и сети" };
@@ -57,6 +61,8 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly CheckBox _block = new() { Content = "Блокировать доступ" };
     private readonly CheckBox _auto = new() { Content = "Запускать NetPulse при входе в Windows (сохраните настройки)" };
     private readonly CheckBox _updates = new() { Content = "Автоматически проверять обновления", IsChecked = true };
+    private readonly CheckBox _diagnosticLogging = new() { Content = "Записывать диагностические события" };
+    private readonly CheckBox _diagnosticDetails = new() { Content = "Подробные технические события" };
     private readonly Button _start = new() { Content = "Запустить мониторинг" };
     private TrafficSettings _settings;
     private TrafficSnapshot? _previous;
@@ -113,11 +119,22 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
 
     public NetPulseView(TrafficSettings settings, string dataDirectory, Func<string, Task> launch,
         Func<TrafficSettings, Task> save, Action<bool>? autostart = null, Func<Task<Uri?>>? checkUpdates = null,
-        Action<Uri>? openRelease = null, Func<Uri, Task>? installUpdate = null, Action? openLogs = null)
+        Action<Uri>? openRelease = null, Func<Uri, Task>? installUpdate = null, Action? openLogs = null, DiagnosticLog? diagnosticLog = null)
     {
         Background = Surface;
         Foreground = Brush.Parse("#F1F5F9");
-        _settings = settings;
+        settings.Validate();
+        _settings = _persistedSettings = settings;
+        _log = diagnosticLog ?? new DiagnosticLog(DiagnosticSource.Standalone, settings);
+        _monitor = new PassiveTrafficMonitor(_log) { SelectedId = settings.SelectedAdapterId };
+        _diagnosticLogging.IsChecked = settings.DiagnosticLogging;
+        _diagnosticDetails.IsChecked = settings.DiagnosticDetails;
+        _diagnosticDetails.IsEnabled = settings.DiagnosticLogging;
+        _diagnosticLogging.Click += (_, _) =>
+        {
+            _diagnosticDetails.IsEnabled = _diagnosticLogging.IsChecked == true;
+            if (!_diagnosticDetails.IsEnabled) _diagnosticDetails.IsChecked = false;
+        };
         _launch = launch;
         _save = save;
         _autostart = autostart;
@@ -125,13 +142,29 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _history = new TrafficHistory(Path.Combine(dataDirectory, "history.json"));
         _client.Snapshot += s => Dispatcher.UIThread.Post(() => Receive(s));
         _monitor.Snapshot += s => Dispatcher.UIThread.Post(() => Receive(s));
-        _adapterSelection.SelectionChanged += (_, _) =>
+        _adapterSelection.SelectionChanged += async (_, _) =>
         {
+            if (_renderingAdapters) return;
             int index = _adapterSelection.SelectedIndex;
             if (index >= 0 && index < _adapterIds.Length && _monitor.SelectedId != _adapterIds[index])
             {
-                _monitor.SelectedId = _adapterIds[index];
+                string selected = _adapterIds[index];
+                _monitor.SelectedId = selected;
                 _graph.Clear();
+                await Guard(async () =>
+                {
+                    await _settingsGate.WaitAsync();
+                    try
+                    {
+                        // Выбор интерфейса не сохраняет незавершённые правки правил или автозапуска.
+                        var next = _persistedSettings with { SelectedAdapterId = selected };
+                        next.Validate();
+                        await _save(next);
+                        _persistedSettings = next;
+                        _settings = _settings with { SelectedAdapterId = selected };
+                    }
+                    finally { _settingsGate.Release(); }
+                });
             }
         };
         _probeButton = new Button { Content = "Начать проверку", HorizontalAlignment = HorizontalAlignment.Left };
@@ -190,11 +223,14 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             pages.Add(Tab("О программе", Stack(Heading($"NetPulse {version?.ToString(3)}"), _updateStatus,
                 Buttons(Button("Проверить обновления", CheckForUpdatesAsync), install, open),
                 openLogs is null ? Label("") : Button("Открыть журналы", () => { openLogs(); return Task.CompletedTask; }))));
-            _updates.Click += async (_, _) => await Guard(SaveAsync);
-            pages.Add(Tab("Обновления", Stack(Heading("Параметры приложения"), _updates,
-                autostart is null ? Label("") : _auto,
-                autostart is null ? Label("") : Button("Сохранить настройки", SaveAsync, primary: true))));
+
         }
+        pages.Add(Tab("Настройки", Stack(Heading("Параметры приложения"),
+            checkUpdates is null ? Label("") : _updates,
+            autostart is null ? Label("") : _auto,
+            Heading("Диагностика"), _diagnosticLogging, _diagnosticDetails,
+            Label(@"Журнал хранится 7 дней в %LOCALAPPDATA%\NetPulse\Logs, без содержимого пакетов, адресов, процессов и объёмов трафика."),
+            Button("Сохранить настройки", SaveAsync, primary: true))));
         var navigation = new WrapPanel { Orientation = Orientation.Horizontal };
         var content = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Top };
@@ -387,17 +423,26 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
 
     private async Task SaveAsync()
     {
-        var next = _settings with { Mode = (TrafficMode)Math.Max(0, _mode.SelectedIndex),
-            DownloadBytesPerSecond = ParseRate(_globalDown.Text), UploadBytesPerSecond = ParseRate(_globalUp.Text),
-            Autostart = _auto.IsChecked == true, CheckForUpdates = _updates.IsChecked == true };
-        next.Validate();
-        if (_client.Running) await _client.UpdateAsync(next);
-        await _save(next);
-        if (next.Autostart != _settings.Autostart) _autostart?.Invoke(next.Autostart);
-        _settings = next;
-        _status.Text = "Настройки сохранены";
+        await _settingsGate.WaitAsync();
+        try
+        {
+            var next = _settings with { Mode = (TrafficMode)Math.Max(0, _mode.SelectedIndex),
+                DownloadBytesPerSecond = ParseRate(_globalDown.Text), UploadBytesPerSecond = ParseRate(_globalUp.Text),
+                Autostart = _autostart is null ? _persistedSettings.Autostart : _auto.IsChecked == true,
+                CheckForUpdates = _updates.IsChecked == true,
+                DiagnosticLogging = _diagnosticLogging.IsChecked == true,
+                DiagnosticDetails = _diagnosticLogging.IsChecked == true && _diagnosticDetails.IsChecked == true };
+            next.Validate();
+            if (_client.Running) await _client.UpdateAsync(next);
+            await _save(next);
+            if (next.Autostart != _persistedSettings.Autostart) _autostart?.Invoke(next.Autostart);
+            _settings = _persistedSettings = next;
+            _log.Configure(next);
+            _log.Write(DiagnosticEvent.SettingsSaved);
+            _status.Text = "Настройки сохранены";
+        }
+        finally { _settingsGate.Release(); }
     }
-
     private void Receive(TrafficSnapshot s)
     {
         if (!_client.Running && !_monitor.Running) return;
@@ -432,12 +477,20 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
                 up = Math.Max(0, counter.UploadBytes - previous.UploadBytes);
             }
             var ids = s.Adapters.Select(a => a.Description).ToArray();
-            if (!_adapterIds.SequenceEqual(ids))
+            _renderingAdapters = true;
+            try
             {
-                _adapterIds = ids;
-                _adapterSelection.ItemsSource = s.Adapters.Select(a => a.Name).ToArray();
+                if (!_adapterIds.SequenceEqual(ids))
+                {
+                    _adapterIds = ids;
+                    _adapterSelection.ItemsSource = s.Adapters.Select(a => a.Name).ToArray();
+                }
+                // Временный fallback не переписывает сохранённый предпочтительный адаптер.
+                int preferredIndex = Array.IndexOf(_adapterIds, _monitor.SelectedId ?? counter.Id);
+                _adapterSelection.SelectedIndex = preferredIndex;
+                _adapterSelection.PlaceholderText = preferredIndex < 0 ? $"Предпочтительный недоступен · {counter.Name}" : "Выберите адаптер";
             }
-            _adapterSelection.SelectedIndex = Array.IndexOf(_adapterIds, counter.Id);
+            finally { _renderingAdapters = false; }
         }
         var old = _previous?.Processes.ToDictionary(p => p.Pid) ?? [];
         var lines = new List<string>();

@@ -9,13 +9,20 @@ public sealed record AppRule(string Path, bool Block = false, long? DownloadByte
 public sealed record TrafficSettings(TrafficMode Mode, long? DownloadBytesPerSecond,
     long? UploadBytesPerSecond, AppRule[] Rules, bool Autostart = false, bool CheckForUpdates = true)
 {
+    // Идентификатор интерфейса — предпочтение пользователя, а не временный fallback.
+    public string? SelectedAdapterId { get; init; }
+    public bool DiagnosticLogging { get; init; }
+    public bool DiagnosticDetails { get; init; }
+
     public static TrafficSettings Default => new(TrafficMode.Automatic, null, null, []);
 
     public void Validate()
     {
         static bool ValidRate(long? rate) => rate is null or >= 1024 and <= 1_000_000_000_000;
         if (!Enum.IsDefined(Mode) || !ValidRate(DownloadBytesPerSecond) || !ValidRate(UploadBytesPerSecond)
-            || Rules is null || Rules.Length > 256)
+            || Rules is null || Rules.Length > 256
+            || SelectedAdapterId is { } id && (string.IsNullOrWhiteSpace(id) || id.Length > 256 || id.Any(char.IsControl))
+            || DiagnosticDetails && !DiagnosticLogging)
             throw new ArgumentException("Некорректные общие настройки.");
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var rule in Rules)

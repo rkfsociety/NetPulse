@@ -9,6 +9,7 @@ public sealed class NetPulseModule : IPulseModule
     private IPulseHostContext? _context;
     private NetPulseView? _view;
     private TrafficSettings _settings = TrafficSettings.Default;
+    private DiagnosticLog? _log;
     private TrafficSnapshot? _snapshot;
     private string? _rates;
 
@@ -20,6 +21,8 @@ public sealed class NetPulseModule : IPulseModule
         _context = context;
         _settings = await context.Settings.LoadAsync<TrafficSettings>("traffic", cancellationToken) ?? TrafficSettings.Default;
         _settings.Validate();
+        _log = new DiagnosticLog(DiagnosticSource.Module, _settings);
+        _log.Write(DiagnosticEvent.ModuleInitialized);
     }
 
     public Control CreateView()
@@ -31,7 +34,12 @@ public sealed class NetPulseModule : IPulseModule
                 int code = await context.Elevation.RunElevatedHelperAsync(["--pipe", name]);
                 if (code != 0) throw new IOException($"Помощник завершился с кодом {code}.");
             },
-            settings => context.Settings.SaveAsync("traffic", settings));
+            async settings =>
+            {
+                settings.Validate();
+                await context.Settings.SaveAsync("traffic", settings);
+                _settings = settings;
+            }, diagnosticLog: _log);
         _view.SnapshotReceived += snapshot =>
         {
             if (snapshot.Error is null)
@@ -67,5 +75,9 @@ public sealed class NetPulseModule : IPulseModule
                 s.Error, s.Error is null ? PulseStatusSeverity.Normal : PulseStatusSeverity.Warning));
     }
 
-    public async ValueTask DisposeAsync() { if (_view is not null) await _view.DisposeAsync(); }
+    public async ValueTask DisposeAsync()
+    {
+        if (_view is not null) await _view.DisposeAsync();
+        _log?.Write(DiagnosticEvent.ModuleDisposed);
+    }
 }

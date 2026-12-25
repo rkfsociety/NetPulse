@@ -13,6 +13,9 @@ static void Check(bool condition, string name)
     Console.WriteLine("OK " + name);
 }
 
+await SettingsLogChecks.RunAsync(Check);
+TransportChecks.Run(Check);
+
 if (OperatingSystem.IsWindows())
 {
     using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -48,6 +51,7 @@ ConnectionDisplay.Reconcile(visibleRows, nextRows, visibleRows.Move);
 Check(visibleRows.SequenceEqual(nextRows), "Обновление таблицы с повторяющимися строками");
 ConnectionDisplay.Reconcile(visibleRows, new[] { "d", "b" }, visibleRows.Move);
 Check(visibleRows.SequenceEqual(new[] { "d", "b" }), "Удаление и перестановка строк");
+ConnectionTableChecks.Run(Check);
 string diagnostic = Diagnostics.Describe("Сбор сводки мониторинга", new System.ComponentModel.Win32Exception(10043));
 Check(diagnostic.Contains("10043") && diagnostic.Contains("Сбор сводки"), "Код и этап ошибки");
 

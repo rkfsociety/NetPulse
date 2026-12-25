@@ -23,6 +23,12 @@ try {
     $journal = ConvertTo-Json -InputObject @(@{Path=$Executable; Index=0; Existed=$true; OldHash=$original})
     [IO.File]::WriteAllText((Join-Path $transaction 'journal.json'), $journal, [Text.UTF8Encoding]::new($true))
     [IO.File]::Copy((Join-Path $source $Executable), $target, $true)
+    # Повторный запуск обновления не владеет чужим журналом и не должен его удалять.
+    $pending = (Get-FileHash -LiteralPath $target).Hash
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -TargetPath $target -SourceDirectory $source -ManifestPath $manifest -LogPath (Join-Path $root 'log') 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0 -or (Get-FileHash -LiteralPath $target).Hash -ne $pending -or !(Test-Path -LiteralPath (Join-Path $transaction 'journal.json'))) {
+        throw 'Повторное обновление изменило чужую транзакцию.'
+    }
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Recover -TargetPath $target -LogPath (Join-Path $root 'log') 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $target).Hash -ne $original -or (Test-Path $transaction)) {
         throw 'Восстановление прерванного обновления не выполнено.'

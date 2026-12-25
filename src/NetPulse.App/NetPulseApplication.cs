@@ -31,25 +31,23 @@ public sealed class NetPulseApplication : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NetPulse");
-            string file = Path.Combine(directory, "settings.json");
-            Directory.CreateDirectory(directory);
+            var store = new TrafficSettingsStore(directory);
             TrafficSettings settings;
-            try
+            try { settings = store.Load(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
             {
-                settings = File.Exists(file) ? JsonSerializer.Deserialize<TrafficSettings>(File.ReadAllText(file)) ?? TrafficSettings.Default : TrafficSettings.Default;
-                settings.Validate();
-            }
-            catch (Exception ex) when (ex is IOException or JsonException or ArgumentException)
-            {
-                File.WriteAllText(Path.Combine(directory, "settings-error.txt"), ex.Message);
+                // Не записываем исключение (может содержать пользовательские пути).
+                // Исходный файл остаётся нетронутым до явного сохранения.
                 settings = TrafficSettings.Default;
             }
-            _view = new NetPulseView(settings, directory, LaunchHelper, async value =>
+            // Реальное состояние автозапуска читается без изменения реестра.
+            try
             {
-                string temp = file + ".tmp";
-                await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(value));
-                File.Move(temp, file, true);
-            }, SetAutostart, ReleaseCheck.CheckAsync, ReleaseCheck.Open, async release =>
+                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+                settings = settings with { Autostart = key?.GetValue("NetPulse") is string command && !string.IsNullOrWhiteSpace(command) };
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
+            _view = new NetPulseView(settings, directory, LaunchHelper, store.SaveAsync, SetAutostart, ReleaseCheck.CheckAsync, ReleaseCheck.Open, async release =>
             {
                 await ReleaseCheck.InstallAsync(release, new Progress<(long Bytes, long? Total)>(p =>
                 {

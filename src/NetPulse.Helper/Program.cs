@@ -15,17 +15,11 @@ try
     using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
     using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
     using var engine = new TrafficEngine();
-    string stage = "Согласование версии IPC";
+    string stage = "Чтение и согласование версии настроек IPC";
     try
     {
-        // Рекомендация 6: рукопожатие версий IPC до приёма настроек.
-        var hello = await reader.ReadLineAsync() ?? throw new IOException("Клиент отключён.");
-        int version = IpcProtocol.ReadVersion(hello);
-        if (version > IpcProtocol.SupportedVersion)
-            throw new InvalidOperationException($"Помощник поддерживает IPC до v{IpcProtocol.SupportedVersion}, получен запрос v{version}.");
-        stage = "Чтение настроек IPC";
         var first = await reader.ReadLineAsync() ?? throw new IOException("Клиент отключён.");
-        engine.Configure(JsonSerializer.Deserialize<TrafficSettings>(first) ?? throw new InvalidDataException("Нет настроек."));
+        engine.Configure(IpcProtocol.ReadSettings(first));
         stage = "Запуск WinDivert и сетевых таблиц";
         engine.Start();
         var receive = reader.ReadLineAsync();
@@ -39,7 +33,7 @@ try
             {
                 var line = await receive;
                 if (line is null) break;
-                engine.Configure(JsonSerializer.Deserialize<TrafficSettings>(line) ?? throw new InvalidDataException("Нет настроек."));
+                engine.Configure(IpcProtocol.ReadSettings(line));
                 receive = reader.ReadLineAsync();
             }
         }

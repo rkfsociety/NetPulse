@@ -5,7 +5,7 @@ using NetPulse.Core;
 namespace NetPulse.PulseModule;
 
 // Reads interface counters only. No packet capture, injection, elevation or probes.
-internal sealed class PassiveTrafficMonitor
+internal sealed class PassiveTrafficMonitor(DiagnosticLog log)
 {
     private CancellationTokenSource? _stop;
     private Task? _worker;
@@ -17,17 +17,32 @@ internal sealed class PassiveTrafficMonitor
     public void Start()
     {
         if (_stop is not null) return;
+        log.Write(DiagnosticEvent.Started);
         var stop = _stop = new CancellationTokenSource();
         _worker = Task.Run(async () =>
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            bool? available = null;
             try
             {
                 do
                 {
-                    try { Snapshot?.Invoke(Read(SelectedId, _applications)); }
+                    try
+                    {
+                        var snapshot = Read(SelectedId, _applications);
+                        bool hasCounters = snapshot.Counter is not null;
+                        if (available != hasCounters)
+                        {
+                            available = hasCounters;
+                            log.Write(hasCounters ? DiagnosticEvent.CountersAvailable : DiagnosticEvent.CountersUnavailable);
+                        }
+                        Snapshot?.Invoke(snapshot);
+                    }
                     catch (Exception ex) when (ex is NetworkInformationException or InvalidOperationException)
-                    { Snapshot?.Invoke(new(DateTimeOffset.UtcNow, [], [], [], 0, Diagnostics.Describe("Чтение счётчиков Windows", ex))); }
+                    {
+                        log.Write(DiagnosticEvent.ReadFailed);
+                        Snapshot?.Invoke(new(DateTimeOffset.UtcNow, [], [], [], 0, Diagnostics.Describe("Чтение счётчиков Windows", ex)));
+                    }
                 } while (await timer.WaitForNextTickAsync(stop.Token));
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -90,5 +105,6 @@ internal sealed class PassiveTrafficMonitor
         if (_worker is not null) await _worker.ConfigureAwait(false);
         _worker = null;
         stop.Dispose();
+        log.Write(DiagnosticEvent.Stopped);
     }
 }

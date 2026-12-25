@@ -27,7 +27,11 @@ jobs:
           $version = $props.Project.PropertyGroup.Version
           $manifest = Get-Content src/NetPulse.PulseModule/module.json -Raw | ConvertFrom-Json
           if ($manifest.version -ne $version) { throw "Версия манифеста '$($manifest.version)' не совпадает с Directory.Build.props '$version'." }
-          Write-Host "Согласованность версий подтверждена: $version"
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Некорректная версия выпуска: $version" }
+          $tag = git ls-remote --tags origin "refs/tags/v$version"
+          if ($LASTEXITCODE -ne 0) { throw 'Не удалось проверить тег выпуска.' }
+          if ($tag) { throw "Тег v$version уже существует; версия выпуска должна быть уникальной." }
+          Write-Host "Согласованность версий и свобода тега подтверждены: $version"
       - name: Package
         shell: pwsh
         run: ./scripts/package-windows.ps1

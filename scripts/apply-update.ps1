@@ -17,11 +17,30 @@ $childRecord = Join-Path $transaction 'child.json'
 $mutex = $null
 $locked = $false
 $child = $null
+$ownsTransaction = $false
+$updatePhase = 'idle'
 function Log-Update([string]$message) {
     try {
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($LogPath)) | Out-Null
         [IO.File]::AppendAllText($LogPath, "[$([DateTime]::UtcNow.ToString('o'))] [updater] $message`r`n")
     } catch { [Console]::Error.WriteLine($_.Exception.Message) }
+}
+# Фаза описывает только работу текущего помощника. Для восстановления после
+# аварии источником истины остаются атомарный журнал и подтверждение запуска.
+function Set-UpdatePhase([string]$next) {
+    $allowed = @{
+        idle = @('verify', 'recover')
+        verify = @('stage')
+        stage = @('install', 'rollback')
+        install = @('await-startup', 'rollback')
+        'await-startup' = @('complete', 'rollback')
+        recover = @('rollback', 'complete')
+        rollback = @('complete')
+        complete = @()
+    }
+    if ($next -notin $allowed[$script:updatePhase]) { throw "Некорректный переход обновления: $script:updatePhase -> $next." }
+    $script:updatePhase = $next
+    Log-Update "phase=$next"
 }
 function Assert-PlainPath([string]$path) {
     for ($p = [IO.Path]::GetFullPath($path); $p; $p = [IO.Path]::GetDirectoryName($p)) {
@@ -94,17 +113,21 @@ try {
         if ($parent -and !$parent.WaitForExit(60000)) { throw 'Приложение не завершилось за 60 секунд.' }
     }
     if ($Recover) {
+        Set-UpdatePhase 'recover'
         if ([IO.Directory]::Exists($transaction)) {
             if ([IO.File]::Exists($journal) -and !([IO.File]::Exists($healthy) -and [IO.File]::Exists($tokenPath) -and [IO.File]::ReadAllText($healthy) -eq [IO.File]::ReadAllText($tokenPath))) {
+                Set-UpdatePhase 'rollback'
                 Stop-RecordedChild
                 Restore-Previous
             }
             Clear-Transaction
             Start-Target '' | Out-Null
         }
+        Set-UpdatePhase 'complete'
         exit 0
     }
     if ([IO.Directory]::Exists($transaction)) { throw 'Есть незавершённое обновление.' }
+    Set-UpdatePhase 'verify'
     $manifest = @(Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json)
     if (!$manifest.Count -or $manifest.Count -gt 4096) { throw 'Некорректный список файлов.' }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -114,7 +137,9 @@ try {
         $source = Resolve-Entry $SourceDirectory $entry.Path
         if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $entry.Sha256) { throw 'Ошибка SHA256 пакета.' }
     }
+    Set-UpdatePhase 'stage'
     [IO.Directory]::CreateDirectory($transaction) | Out-Null
+    $ownsTransaction = $true
     $state = @()
     $i = 0
     foreach ($entry in $manifest) {
@@ -134,6 +159,7 @@ try {
     }
     [IO.File]::WriteAllText("$journal.tmp", (ConvertTo-Json -InputObject $state -Depth 4))
     [IO.File]::Move("$journal.tmp", $journal)
+    Set-UpdatePhase 'install'
     for ($i = 0; $i -lt $manifest.Count; $i++) {
         $target = Resolve-Entry $root $manifest[$i].Path
         Replace-File (Join-Path $transaction ("stage-" + $i)) $target
@@ -143,10 +169,12 @@ try {
     [IO.File]::WriteAllText($tokenPath, $token)
     $child = Start-Target $token
     [IO.File]::WriteAllText($childRecord, (@{ Id = $child.Id; StartTicks = $child.StartTime.ToUniversalTime().Ticks.ToString() } | ConvertTo-Json))
+    Set-UpdatePhase 'await-startup'
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($child.HasExited) { throw 'Новая версия завершилась до подтверждения запуска.' }
         if ([IO.File]::Exists($healthy) -and [IO.File]::ReadAllText($healthy) -eq $token) {
+            Set-UpdatePhase 'complete'
             [IO.File]::Delete($journal)
             Clear-Transaction
             Log-Update 'Обновление подтверждено.'
@@ -157,8 +185,9 @@ try {
     throw 'Истекло время подтверждения запуска.'
 } catch {
     Log-Update "Ошибка обновления: $($_.Exception.Message)"
-    if ($locked -and !$Recover -and [IO.Directory]::Exists($transaction)) {
+    if ($locked -and $ownsTransaction -and $updatePhase -ne 'complete' -and [IO.Directory]::Exists($transaction)) {
         try {
+            Set-UpdatePhase 'rollback'
             if ($child -and !$child.HasExited) {
                 $child.Kill()
                 if (!$child.WaitForExit(10000)) { throw 'Не удалось остановить новую версию.' }
@@ -166,6 +195,7 @@ try {
             if ([IO.File]::Exists($journal)) { Restore-Previous }
             Clear-Transaction
             Start-Target '' | Out-Null
+            Set-UpdatePhase 'complete'
         } catch { Log-Update "Восстановление не завершено: $($_.Exception.Message)" }
     }
     exit 1

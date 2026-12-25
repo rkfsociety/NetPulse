@@ -32,7 +32,11 @@ internal sealed class ConnectionsView : UserControl
     private ConnectionInfo[] _snapshot = [];
     private int _sort;
     private bool _descending;
-    private sealed record Row(ConnectionInfo? Connection, string? Group = null);
+    private sealed record Row(ConnectionInfo? Connection, string? Group = null, string? GroupName = null)
+    {
+        public (ConnectionIdentity? Socket, string? GroupName) Identity
+            => (Connection is { } c ? ConnectionIdentity.From(c) : null, GroupName);
+    }
     private sealed class RowCollection : ObservableCollection<Row>
     {
         public void ReplaceAll(IReadOnlyList<Row> rows)
@@ -101,15 +105,7 @@ internal sealed class ConnectionsView : UserControl
 
     public void Update(ConnectionInfo[] snapshot)
     {
-        if (_snapshot.SequenceEqual(snapshot)) return;
-        // Windows may return the same sockets in a different order. Avoid
-        // allocating sets for the common case of a changed socket in place.
-        if (snapshot.Length == _snapshot.Length && snapshot.Length > 0 &&
-            snapshot[0] != _snapshot[0] && snapshot[^1] != _snapshot[^1])
-        {
-            var next = snapshot.ToHashSet();
-            if (next.Count == snapshot.Length && next.SetEquals(_snapshot)) return;
-        }
+        if (ConnectionDisplay.SameSnapshot(_snapshot, snapshot)) return;
         _snapshot = snapshot;
         Render();
     }
@@ -194,16 +190,14 @@ internal sealed class ConnectionsView : UserControl
         {
             foreach (var group in sorted.GroupBy(ApplicationName, StringComparer.OrdinalIgnoreCase))
             {
-                display.Add(new(null, $"{group.Key}  ·  {group.Count()}"));
+                display.Add(new(null, $"{group.Key}  ·  {group.Count()}", group.Key));
                 display.AddRange(group.Select(c => new Row(c)));
             }
         }
         else display.AddRange(sorted.Select(c => new Row(c)));
-        // Preserve realized rows and scroll position when the next snapshot changes.
-        int differences = Math.Abs(_rows.Count - display.Count);
-        for (int i = 0; i < Math.Min(_rows.Count, display.Count) && differences <= 16; i++)
-            if (_rows[i] != display[i]) differences++;
-        if (differences > 16)
+        // Обновляем только изменившиеся сокеты и заголовки групп. Добавление
+        // строки в начало не должно пересоздавать всю виртуальную таблицу.
+        if (!ConnectionDisplay.TryReconcile(_rows, display, row => row.Identity))
         {
             var offset = _list.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
             var position = offset?.Offset;
@@ -211,14 +205,6 @@ internal sealed class ConnectionsView : UserControl
             if (offset is not null && position is { } saved)
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => offset.Offset = saved, Avalonia.Threading.DispatcherPriority.Loaded);
         }
-        else if (_rows.Count == display.Count)
-        {
-            // Replacing a changed row avoids remove/insert notifications and
-            // keeps the other realized containers in place.
-            for (int i = 0; i < display.Count; i++)
-                if (_rows[i] != display[i]) _rows[i] = display[i];
-        }
-        else ConnectionDisplay.Reconcile(_rows, display, _rows.Move);
         _list.IsVisible = sorted.Length > 0;
         _empty.IsVisible = sorted.Length == 0;
         _empty.Text = _snapshot.Length == 0 ? "Нет доступных соединений." : "По выбранным условиям ничего не найдено.";
