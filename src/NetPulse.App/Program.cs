@@ -1,13 +1,25 @@
 using Avalonia;
+using NetPulse.Core;
 
 namespace NetPulse.App;
 
 internal static class Program
 {
     [STAThread]
-    public static void Main(string[] args)
+    public static int Main(string[] args)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows()) return 0;
+        SingleInstanceLease? lease;
+        try { lease = SingleInstanceLease.TryAcquire(SingleInstanceLease.AppKey); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException or WaitHandleCannotBeOpenedException)
+        {
+            // Если имя недоступно, не запускаем второй экземпляр без защиты.
+            return 1;
+        }
+        using var instance = lease;
+        if (instance is null)
+            return args.Contains("--update-ack", StringComparer.OrdinalIgnoreCase) ||
+                   args.Contains("--startup-smoke-test", StringComparer.OrdinalIgnoreCase) ? 1 : 0;
         if (args.Contains("--startup-smoke-test", StringComparer.OrdinalIgnoreCase))
         {
             Build().SetupWithoutStarting();
@@ -19,10 +31,10 @@ internal static class Program
                 view.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
             finally { Directory.Delete(directory, recursive: true); }
-            return;
+            return 0;
         }
-        if (PortableUpdater.RecoverIfNeeded(args)) return;
-        Build().StartWithClassicDesktopLifetime(args);
+        if (PortableUpdater.RecoverIfNeeded(args)) return 0;
+        return Build().StartWithClassicDesktopLifetime(args);
     }
 
     public static AppBuilder Build() => AppBuilder.Configure<NetPulseApplication>()

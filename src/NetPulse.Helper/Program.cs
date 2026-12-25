@@ -14,6 +14,15 @@ try
     await pipe.ConnectAsync(30000);
     using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
     using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+    // Самостоятельный NetPulse и модуль PCPulse могут пассивно мониторить независимо,
+    // но WinDivert должен иметь только одного владельца на пользователя.
+    using var filterLease = SingleInstanceLease.TryAcquire(SingleInstanceLease.FilterKey);
+    if (filterLease is null)
+    {
+        await writer.WriteLineAsync(JsonSerializer.Serialize(new TrafficSnapshot(DateTimeOffset.UtcNow, [], [], [], 0,
+            "Фильтрация NetPulse уже запущена в другом экземпляре. Остановите её там перед повторным запуском.")));
+        return 3;
+    }
     using var engine = new TrafficEngine();
     string stage = "Чтение и согласование версии настроек IPC";
     try

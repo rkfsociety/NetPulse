@@ -13,6 +13,19 @@ static void Check(bool condition, string name)
     Console.WriteLine("OK " + name);
 }
 
+if (args is ["--instance-probe", var probeKey, var hold])
+{
+    // Только тестовый процесс: уникальные имена, никакого окна и перехвата трафика.
+    if (!probeKey.StartsWith("RKFSociety.NetPulse.Test.", StringComparison.Ordinal))
+        throw new ArgumentException("Недопустимый ключ тестовой аренды.");
+    using var probe = SingleInstanceLease.TryAcquire(probeKey);
+    Console.WriteLine(probe is not null ? "primary" : "duplicate");
+    if (probe is not null && hold == "hold")
+        await Console.In.ReadLineAsync();
+    return;
+}
+
+await SingleInstanceChecks.RunAsync(Check);
 await SettingsLogChecks.RunAsync(Check);
 TransportChecks.Run(Check);
 

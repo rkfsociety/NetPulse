@@ -2,7 +2,7 @@
   "id": "netpulse",
   "name": "NetPulse",
   "description": "Мониторинг и управление сетевым трафиком",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "contractVersion": "1.0",
   "platforms": ["windows"],
   "entryAssembly": "NetPulse.PulseModule.dll",
