@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Product, [Parameter(Mandatory)][string]$AppId,
+﻿param([Parameter(Mandatory)][string]$Product, [Parameter(Mandatory)][string]$AppId,
       [Parameter(Mandatory)][string]$SetupPath, [Parameter(Mandatory)][string]$Executable)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {

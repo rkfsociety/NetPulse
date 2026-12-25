@@ -1,4 +1,4 @@
-param([string]$Configuration = 'Release', [string]$OutputRoot = '.')
+﻿param([string]$Configuration = 'Release', [string]$OutputRoot = '.')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root

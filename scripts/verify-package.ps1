@@ -1,4 +1,4 @@
-param([string]$OutputRoot = '.')
+﻿param([string]$OutputRoot = '.')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 [xml]$props = Get-Content "$root/Directory.Build.props" -Raw

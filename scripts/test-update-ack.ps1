@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Product, [Parameter(Mandatory)][string]$Executable)
+﻿param([Parameter(Mandatory)][string]$Product, [Parameter(Mandatory)][string]$Executable)
 $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('pulse-ack-test-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($root) | Out-Null
