@@ -20,16 +20,13 @@ public sealed class DiagnosticLog
     private bool _enabled, _details;
     private DateOnly? _lastCleanup;
 
-    public DiagnosticLog(DiagnosticSource source, TrafficSettings settings, string? directory = null)
+    public DiagnosticLog(DiagnosticSource source, TrafficSettings settings, string directory)
     {
         _prefix = source == DiagnosticSource.Module ? "health-module-" : "health-standalone-";
-        _directory = directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NetPulse", "Logs");
+        // Каталог обязан определить владелец: самостоятельное приложение или
+        // хост модуля. При выключенной диагностике файловых операций нет.
+        _directory = directory;
         Configure(settings);
-        lock (Gate)
-        {
-            try { Cleanup(DateOnly.FromDateTime(DateTime.UtcNow)); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        }
     }
 
     public void Configure(TrafficSettings settings)

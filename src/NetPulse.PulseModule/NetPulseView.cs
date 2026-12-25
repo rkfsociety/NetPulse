@@ -125,7 +125,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         Foreground = Brush.Parse("#F1F5F9");
         settings.Validate();
         _settings = _persistedSettings = settings;
-        _log = diagnosticLog ?? new DiagnosticLog(DiagnosticSource.Standalone, settings);
+        _log = diagnosticLog ?? new DiagnosticLog(DiagnosticSource.Standalone, settings, Path.Combine(dataDirectory, "Logs"));
         _monitor = new PassiveTrafficMonitor(_log) { SelectedId = settings.SelectedAdapterId };
         _diagnosticLogging.IsChecked = settings.DiagnosticLogging;
         _diagnosticDetails.IsChecked = settings.DiagnosticDetails;
@@ -229,7 +229,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             checkUpdates is null ? Label("") : _updates,
             autostart is null ? Label("") : _auto,
             Heading("Диагностика"), _diagnosticLogging, _diagnosticDetails,
-            Label(@"Журнал хранится 7 дней в %LOCALAPPDATA%\NetPulse\Logs, без содержимого пакетов, адресов, процессов и объёмов трафика."),
+            Label("Журнал хранится 7 дней в подпапке Logs каталога данных приложения или модуля, без содержимого пакетов, адресов, процессов и объёмов трафика."),
             Button("Сохранить настройки", SaveAsync, primary: true))));
         var navigation = new WrapPanel { Orientation = Orientation.Horizontal };
         var content = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch,

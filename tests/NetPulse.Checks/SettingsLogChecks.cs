@@ -1,4 +1,6 @@
 using NetPulse.Core;
+using NetPulse.PulseModule;
+using PCPulse.Contracts;
 
 internal static class SettingsLogChecks
 {
@@ -37,7 +39,11 @@ internal static class SettingsLogChecks
             var unrelated = Path.Combine(logs, "updater.log");
             await File.WriteAllTextAsync(expired, "old");
             await File.WriteAllTextAsync(unrelated, "updater");
+            diagnostic = new DiagnosticLog(DiagnosticSource.Standalone, TrafficSettings.Default, logs);
+            diagnostic.Write(DiagnosticEvent.Started);
+            check(File.Exists(expired) && File.Exists(unrelated), "Выключенный журнал не очищает старые файлы");
             diagnostic = new DiagnosticLog(DiagnosticSource.Standalone, next with { DiagnosticDetails = false }, logs);
+            check(File.Exists(expired), "Включение журнала не чистит файлы до первой записи");
             diagnostic.Write(DiagnosticEvent.Started);
             diagnostic.Write(DiagnosticEvent.CountersAvailable);
             diagnostic.Write(DiagnosticEvent.ReadFailed);
@@ -51,7 +57,83 @@ internal static class SettingsLogChecks
             await File.WriteAllBytesAsync(current, new byte[256 * 1024]);
             diagnostic.Write(DiagnosticEvent.Started);
             check(new FileInfo(current).Length == 256 * 1024, "Размер диагностического файла ограничен");
+
+            // Несколько экземпляров пишут в одни и те же суточные файлы — предел
+            // должен сохраняться и при одновременных записях, без большой нагрузки на диск.
+            await File.WriteAllBytesAsync(current, new byte[256 * 1024 - 4096]);
+            var otherDiagnostic = new DiagnosticLog(DiagnosticSource.Standalone, next, logs);
+            Parallel.For(0, 128, i => (i % 2 == 0 ? diagnostic : otherDiagnostic).Write(DiagnosticEvent.Started));
+            long length = new FileInfo(current).Length;
+            check(length > 256 * 1024 - 4096 && length <= 256 * 1024,
+                "Одновременные записи не превышают предел файла");
+
+            await CheckModuleIsolationAsync(directory, next, check);
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    private static async Task CheckModuleIsolationAsync(string directory, TrafficSettings enabled, Action<bool, string> check)
+    {
+        // Отдельный временный каталог имитирует чужой профиль. Даже старое
+        // имя health-module не должно быть причиной очистки вне данных хоста.
+        string foreignLogs = Path.Combine(directory, "foreign-module", "Logs");
+        string moduleDirectory = Path.Combine(directory, "module");
+        string moduleLogs = Path.Combine(moduleDirectory, "Logs");
+        Directory.CreateDirectory(foreignLogs);
+        Directory.CreateDirectory(moduleDirectory);
+        string sentinel = Path.Combine(foreignLogs, "health-module-2000-01-01.log");
+        await File.WriteAllTextAsync(sentinel, "foreign sentinel");
+
+        await using (var disabled = new NetPulseModule())
+        {
+            await disabled.InitializeAsync(new TestHost(moduleDirectory, TrafficSettings.Default));
+        }
+        check(!Directory.Exists(moduleLogs), "Выключенный модуль не создаёт каталог диагностики");
+
+        Directory.CreateDirectory(moduleLogs);
+        string ownExpired = Path.Combine(moduleLogs, "health-module-2000-01-01.log");
+        await File.WriteAllTextAsync(ownExpired, "module sentinel");
+        await using (var disabled = new NetPulseModule())
+        {
+            await disabled.InitializeAsync(new TestHost(moduleDirectory, TrafficSettings.Default));
+        }
+        check(File.Exists(ownExpired) && File.ReadAllText(ownExpired) == "module sentinel" &&
+            Directory.GetFiles(moduleLogs).Length == 1, "Выключенный модуль не изменяет существующий журнал");
+
+        await using (var module = new NetPulseModule())
+        {
+            await module.InitializeAsync(new TestHost(moduleDirectory, enabled));
+        }
+        var files = Directory.GetFiles(moduleLogs, "health-module-*.log");
+        check(files.Length == 1 && !File.Exists(ownExpired) &&
+            (await File.ReadAllTextAsync(files[0])).Contains("INFO ModuleInitialized") &&
+            (await File.ReadAllTextAsync(files[0])).Contains("INFO ModuleDisposed"),
+            "Модуль пишет и очищает журнал только в своём каталоге данных");
+        check(File.Exists(sentinel) && File.ReadAllText(sentinel) == "foreign sentinel",
+            "Диагностика модуля не меняет чужой каталог");
+    }
+
+    private sealed class TestHost(string directory, TrafficSettings settings) : IPulseHostContext
+    {
+        public string ModuleId => "netpulse";
+        public string ModuleDataDirectory => directory;
+        public string ModuleInstallDirectory => directory;
+        public Version HostVersion => new(1, 0, 0);
+        public string ContractVersion => PulseContractVersion.Current;
+        public IPulseSettingsStore Settings { get; } = new TestSettings(settings);
+        public IPulseDialogService Dialogs => throw new InvalidOperationException("Диагностика не использует диалоги.");
+        public IPulseElevationService Elevation => throw new InvalidOperationException("Диагностика не повышает права.");
+        public IPulseLogger Logger => throw new InvalidOperationException("Диагностика не обращается к глобальному журналу хоста.");
+        public void RequestSummaryRefresh() { }
+    }
+
+    private sealed class TestSettings(TrafficSettings settings) : IPulseSettingsStore
+    {
+        public Task<T?> LoadAsync<T>(string key, CancellationToken cancellationToken = default) where T : class =>
+            Task.FromResult(key == "traffic" ? settings as T : null);
+        public Task SaveAsync<T>(string key, T value, CancellationToken cancellationToken = default) where T : class =>
+            throw new InvalidOperationException("Инициализация не меняет настройки.");
+        public Task DeleteAsync(string key, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Инициализация не удаляет настройки.");
     }
 }

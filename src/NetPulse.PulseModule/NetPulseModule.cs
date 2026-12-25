@@ -21,7 +21,7 @@ public sealed class NetPulseModule : IPulseModule
         _context = context;
         _settings = await context.Settings.LoadAsync<TrafficSettings>("traffic", cancellationToken) ?? TrafficSettings.Default;
         _settings.Validate();
-        _log = new DiagnosticLog(DiagnosticSource.Module, _settings);
+        _log = new DiagnosticLog(DiagnosticSource.Module, _settings, Path.Combine(context.ModuleDataDirectory, "Logs"));
         _log.Write(DiagnosticEvent.ModuleInitialized);
     }
 
