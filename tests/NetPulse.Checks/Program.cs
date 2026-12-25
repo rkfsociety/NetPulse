@@ -107,6 +107,48 @@ bucket.Consume(1024);
 Check(!bucket.CanConsume(10240, 1024, 0), "Ограничение скорости");
 Check(bucket.CanConsume(10240, 1024, 0.1), "Пополнение квантов");
 
+// Рекомендация 12: планировщик квот на фиксированных профилях нагрузки.
+Check(TrafficPolicy.Priority(TrafficSettings.Default, @"c:\apps\bg.exe", true) == TrafficPriority.High,
+    "Передний план получает высокий приоритет в Automatic");
+var economy = TrafficSettings.Default with { Mode = TrafficMode.Economy };
+economy.Validate();
+Check(TrafficPolicy.Decide(economy, @"c:\apps\any.exe", true, foreground: true).Rate == 256 * 1024 &&
+      TrafficPolicy.Decide(economy, @"c:\apps\any.exe", false).Rate == 64 * 1024,
+    "Режим экономии ограничивает активное и фоновое приложения");
+var download = TrafficSettings.Default with { Mode = TrafficMode.Download };
+download.Validate();
+Check(TrafficPolicy.Priority(download, "", false, downloadLeader: true) == TrafficPriority.High &&
+      TrafficPolicy.Priority(download, "", false) == TrafficPriority.Low,
+    "Лидер загрузки в режиме Download");
+var bgPath = @"C:\Apps\bg.exe";
+var lowPriorityRule = new AppRule(bgPath, Priority: TrafficPriority.Low);
+var workSettings = TrafficSettings.Default with { Mode = TrafficMode.Work, Rules = [lowPriorityRule] };
+workSettings.Validate();
+Check(TrafficPolicy.Decide(workSettings, bgPath, false).Rate == 512 * 1024,
+    "Рабочий режим ограничивает низкоприоритетные приложения");
+Check(TrafficPolicy.Decide(workSettings, @"C:\Apps\other.exe", true, foreground: true).Rate is null,
+    "Активное приложение в рабочем режиме не ограничено");
+var reprioritized = new RateBucket();
+reprioritized.CanConsume(10240, 1024, 0);
+reprioritized.Consume(1024);
+Check(!reprioritized.CanConsume(10240, 1024, 0) && reprioritized.CanConsume(20480, 2048, 0.1),
+    "Смена предела скорости пересоздаёт квант");
+
+// Рекомендация 7: детерминированное сопоставление потоков и PID без загрузки драйвера.
+var mappingRows = new[]
+{
+    new ConnectionInfo(42, "TCP", "127.0.0.1:4000", "1.1.1.1:443") { State = "Established" },
+    new ConnectionInfo(43, "UDP", "[::1]:5353", "-") { State = "" },
+    new ConnectionInfo(44, "UDP", "0.0.0.0:123", "-") { State = "" },
+    new ConnectionInfo(45, "TCP", "0.0.0.0:135", "-") { State = "Listen" },
+};
+var mapped = NetPulse.Helper.ConnectionTable.Convert(mappingRows).ToArray();
+Check(mapped.Length == 3 &&
+      mapped[0].Key == new FlowKey("127.0.0.1", 4000, "1.1.1.1", 443, 6) && mapped[0].Pid == 42 &&
+      mapped[1].Key == new FlowKey("::1", 5353, "::", 0, 17) && mapped[1].Pid == 43 &&
+      mapped[2].Key == new FlowKey("0.0.0.0", 123, "0.0.0.0", 0, 17) && mapped[2].Pid == 44,
+    "Сопоставление потоков и PID по таблице Windows");
+
 string temp = Path.Combine(Path.GetTempPath(), "NetPulse-check-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(temp);
 try
@@ -126,6 +168,23 @@ try
     history.Add(Adapter("wifi", 500)); history.Add(Adapter("wifi", 520));
     var adapters = history.Since(now.AddHours(-2)).Where(e => e.Path.StartsWith("Адаптер:")).ToArray();
     Check(adapters.Sum(e => e.DownloadBytes) == 60, "Смена адаптера без скачка истории");
+
+    // Рекомендация 12: границы часовых корзин UTC и окно хранения в истории.
+    history.ResetSession();
+    static TrafficSnapshot At(DateTimeOffset time, long down, long up) => new(time, [new(2, "hour-boundary", down, up)], [], [], 0);
+    var oldest = new DateTimeOffset(2023, 4, 1, 12, 0, 0, TimeSpan.Zero);
+    history.Add(At(oldest, 7, 7));
+    // Счётчики кумулятивны: история берёт дельты относительно предыдущего снимка.
+    history.Add(At(new DateTimeOffset(2024, 6, 1, 10, 59, 59, TimeSpan.Zero), 107, 7));
+    history.Add(At(new DateTimeOffset(2024, 6, 1, 11, 0, 1, TimeSpan.Zero), 157, 17));
+    var june = history.Since(new DateTimeOffset(2024, 6, 1, 0, 0, 0, TimeSpan.Zero))
+        .Where(e => e.Path == "hour-boundary").OrderBy(e => e.Hour).ToArray();
+    Check(june.Length == 2 &&
+          june[0].Hour == new DateTimeOffset(2024, 6, 1, 10, 0, 0, TimeSpan.Zero) && june[0].DownloadBytes == 100 &&
+          june[1].Hour == new DateTimeOffset(2024, 6, 1, 11, 0, 0, TimeSpan.Zero) && june[1].UploadBytes == 10,
+        "Границы часовых корзин UTC");
+    Check(!history.Since(oldest.AddMonths(-1)).Any(e => e.Path == "hour-boundary" && e.Hour < new DateTimeOffset(2023, 5, 1, 0, 0, 0, TimeSpan.Zero)),
+        "Устаревшие часы вычищаются при добавлении свежих");
 }
 finally { Directory.Delete(temp, true); }
 

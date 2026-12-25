@@ -20,6 +20,14 @@ jobs:
         run: ./scripts/restore-dependencies.ps1
       - run: dotnet build NetPulse.sln -c Release --warnaserror
       - run: dotnet run --project tests/NetPulse.Checks -c Release --no-build
+      - name: Verify version consistency (Directory.Build.props ↔ module.json)
+        shell: pwsh
+        run: |
+          [xml]$props = Get-Content Directory.Build.props -Raw
+          $version = $props.Project.PropertyGroup.Version
+          $manifest = Get-Content src/NetPulse.PulseModule/module.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $version) { throw "Версия манифеста '$($manifest.version)' не совпадает с Directory.Build.props '$version'." }
+          Write-Host "Согласованность версий подтверждена: $version"
       - name: Package
         shell: pwsh
         run: ./scripts/package-windows.ps1

@@ -11,6 +11,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Whitespace check (git diff --check)
+        shell: pwsh
+        run: |
+          $base = if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:GITHUB_BASE_REF) { "origin/$env:GITHUB_BASE_REF" } else { 'HEAD^' }
+          git rev-parse --verify --quiet $base | Out-Null
+          if ($LASTEXITCODE -ne 0) { Write-Host 'Базовый коммит недоступен — проверка пропущена.'; exit 0 }
+          git diff --check $base HEAD
       - name: Verify Windows PowerShell updater compatibility
         shell: powershell
         run: ./scripts/test-installed-updater-compat.ps1

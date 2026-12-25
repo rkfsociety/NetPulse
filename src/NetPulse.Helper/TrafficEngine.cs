@@ -33,7 +33,7 @@ internal sealed class TrafficEngine : IDisposable
     private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
-    private sealed record Packet(byte[] Bytes, DivertAddress Address, uint Pid, string Path);
+    private sealed record Packet(byte[] Bytes, int Length, DivertAddress Address, uint Pid, string Path);
 
     public void Start()
     {
@@ -117,7 +117,10 @@ internal sealed class TrafficEngine : IDisposable
                 if (pid != 0)
                     _counts.AddOrUpdate(pid, (path, down, up), (_, old) => old.Path == path
                         ? (path, old.Down + down, old.Up + up) : (path, down, up));
-                var packet = new Packet(buffer.AsSpan(0, (int)length).ToArray(), address, pid, path);
+                // Рекомендация 2: буфер пакета берётся из ArrayPool и возвращается после отправки.
+                byte[] bytes = System.Buffers.ArrayPool<byte>.Shared.Rent((int)length);
+                buffer.AsSpan(0, (int)length).CopyTo(bytes);
+                var packet = new Packet(bytes, (int)length, address, pid, path);
                 // При переполнении очереди ждём свободного места, сохраняя порядок пакетов.
                 try
                 {
@@ -229,12 +232,12 @@ internal sealed class TrafficEngine : IDisposable
                         var packet = queue.Peek();
                         var decision = TrafficPolicy.Decide(settings, packet.Path, key.Out, key.Pid != 0 && key.Pid == _foreground,
                             key.Pid != 0 && key.Pid == _downloadLeader);
-                        if (decision.Block) { queue.Dequeue(); _capacity.Release(); continue; }
+                        if (decision.Block) { Return(queue.Dequeue()); _capacity.Release(); continue; }
                         long? globalRate = key.Out ? settings.UploadBytesPerSecond : settings.DownloadBytesPerSecond;
                         var appKey = (packet.Path.ToUpperInvariant(), key.Out);
                         if (!appBuckets.TryGetValue(appKey, out var bucket)) appBuckets[appKey] = bucket = new();
                         var global = key.Out ? globalUp : globalDown;
-                        int size = packet.Bytes.Length;
+                        int size = packet.Length;
                         if (credit < size) break;
                         bool appReady = decision.Rate is null || bucket.CanConsume(decision.Rate.Value, size, now);
                         bool globalReady = globalRate is null || global.CanConsume(globalRate.Value, size, now);
@@ -261,14 +264,20 @@ internal sealed class TrafficEngine : IDisposable
         }
     }
 
+    private static void Return(Packet packet) => System.Buffers.ArrayPool<byte>.Shared.Return(packet.Bytes);
+
     private unsafe void Send(Packet packet)
     {
-        var address = packet.Address;
-        fixed (byte* ptr = packet.Bytes)
+        try
         {
-            WinDivert.WinDivertHelperCalcChecksums(ptr, (uint)packet.Bytes.Length, &address, 0);
-            if (!WinDivert.WinDivertSend(_network, ptr, (uint)packet.Bytes.Length, null, &address)) Failed("Отправка пакета");
+            var address = packet.Address;
+            fixed (byte* ptr = packet.Bytes)
+            {
+                WinDivert.WinDivertHelperCalcChecksums(ptr, (uint)packet.Length, &address, 0);
+                if (!WinDivert.WinDivertSend(_network, ptr, (uint)packet.Length, null, &address)) Failed("Отправка пакета");
+            }
         }
+        finally { Return(packet); }
     }
 
     public TrafficSnapshot Snapshot()
@@ -300,5 +309,15 @@ internal sealed class TrafficEngine : IDisposable
         if (_flow != 0) WinDivert.WinDivertClose(_flow);
         if (_socket != 0) WinDivert.WinDivertClose(_socket);
         if (_network != 0) WinDivert.WinDivertClose(_network);
+        // Рекомендация 9: детерминированный сброс после отказа драйвера — повторный запуск
+        // не наследует частичные сопоставления, счётчики и списки адаптеров.
+        _flows.Clear();
+        _table = new();
+        _connectionRows = [];
+        _counts.Clear();
+        _paths.Clear();
+        _adapters = [];
+        _nextAdapterRead = 0;
+        Interlocked.Exchange(ref _unknown, 0);
     }
 }
