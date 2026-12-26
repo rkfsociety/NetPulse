@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using NetPulse.Core;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -25,18 +26,14 @@ internal static partial class ReleaseCheck
 
     public static bool IsInstalled => File.Exists(Path.Combine(AppContext.BaseDirectory, "netpulse-install.ini"));
 
-    public static async Task<Uri?> CheckAsync()
+    public static async Task<NetPulseReleaseInfo?> CheckAsync()
     {
         using var response = await Client.GetAsync("https://api.github.com/repos/rkfsociety/NetPulse/releases/latest");
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         using var json = JsonDocument.Parse(await response.Content.ReadAsStreamAsync());
-        string tag = json.RootElement.GetProperty("tag_name").GetString() ?? "";
-        if (!TagPattern().IsMatch(tag) || !Version.TryParse(tag[1..], out var latest))
-            throw new InvalidDataException("Некорректная версия релиза.");
         var current = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0);
-        return latest > new Version(current.Major, current.Minor, Math.Max(0, current.Build))
-            ? new Uri(Repository + "/releases/tag/" + tag) : null;
+        return NetPulseReleaseInfo.ParseLatest(json.RootElement, current);
     }
 
     public static async Task InstallAsync(Uri release, IProgress<(long Bytes, long? Total)>? progress = null)

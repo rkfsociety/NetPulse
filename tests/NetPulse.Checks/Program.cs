@@ -124,6 +124,34 @@ ConnectionTableChecks.Run(Check);
 string diagnostic = Diagnostics.Describe("Сбор сводки мониторинга", new System.ComponentModel.Win32Exception(10043));
 Check(diagnostic.Contains("10043") && diagnostic.Contains("Сбор сводки"), "Код и этап ошибки");
 
+static NetPulseReleaseInfo? ParseRelease(string tag, object? body, Version current, bool draft = false, bool prerelease = false)
+{
+    using var payload = JsonDocument.Parse(JsonSerializer.Serialize(new { tag_name = tag, body, draft, prerelease }));
+    return NetPulseReleaseInfo.ParseLatest(payload.RootElement, current);
+}
+
+var installedVersion = new Version(0, 1, 15, 0);
+const string updateNotes = "# NetPulse 0.1.16\n\n## Что нового\n- Описание выпуска.";
+var update = ParseRelease("v0.1.16", updateNotes, installedVersion);
+Check(update is not null && update.Version == new Version(0, 1, 16) &&
+      update.Url.AbsoluteUri == "https://github.com/rkfsociety/NetPulse/releases/tag/v0.1.16" &&
+      update.Notes == updateNotes && update.DisplayNotes().Contains("• Описание выпуска."),
+    "Версия и описание принадлежат одному выпуску");
+Check(ParseRelease("v0.1.15", updateNotes, installedVersion) is null &&
+      ParseRelease("v0.1.14", updateNotes, installedVersion) is null,
+    "Текущий и старый выпуск не предлагаются как обновление");
+Check(ParseRelease("v0.1.16", updateNotes, installedVersion, draft: true) is null &&
+      ParseRelease("v0.1.16", updateNotes, installedVersion, prerelease: true) is null,
+    "Черновые и предварительные выпуски исключаются");
+Check(ParseRelease("v0.1.16", null, installedVersion)?.Notes is null &&
+      ParseRelease("v0.1.16", new string('я', 8193), installedVersion)?.Notes is null &&
+      ParseRelease("v0.1.16", "неверный\u0001текст", installedVersion)?.Notes is null,
+    "Отсутствующее или недопустимое описание не блокирует обновление");
+bool badTag = false;
+try { _ = ParseRelease("v0.01.16", updateNotes, installedVersion); }
+catch (InvalidDataException) { badTag = true; }
+Check(badTag, "Недопустимый тег релиза отклонён");
+
 var updateRoot = Directory.CreateTempSubdirectory("netpulse-update-test-").FullName;
 try
 {

@@ -31,6 +31,7 @@ jobs:
           $tag = git ls-remote --tags origin "refs/tags/v$version"
           if ($LASTEXITCODE -ne 0) { throw 'Не удалось проверить тег выпуска.' }
           if ($tag) { throw "Тег v$version уже существует; версия выпуска должна быть уникальной." }
+          ./scripts/validate-release-notes.ps1 -Product NetPulse -Version $version
           Write-Host "Согласованность версий и свобода тега подтверждены: $version"
       - name: Package
         shell: pwsh
@@ -72,5 +73,13 @@ jobs:
         run: |
           [xml]$props = Get-Content Directory.Build.props -Raw
           $version = $props.Project.PropertyGroup.Version
-          gh release create "v$version" dist/* --target $env:GITHUB_SHA --title "NetPulse $version" --generate-notes
+          gh release create "v$version" dist/* --target $env:GITHUB_SHA --title "NetPulse $version" --notes-file "release-notes/$version.md" --repo $env:GITHUB_REPOSITORY --latest
           if ($LASTEXITCODE -ne 0) { throw 'Публикация релиза не удалась.' }
+          $json = gh release view "v$version" --repo $env:GITHUB_REPOSITORY --json tagName,body,isDraft,isPrerelease
+          if ($LASTEXITCODE -ne 0) { throw 'Не удалось проверить опубликованное описание выпуска.' }
+          $published = $json | ConvertFrom-Json
+          $expected = (Get-Content -LiteralPath "release-notes/$version.md" -Raw -Encoding utf8).Replace("`r`n", "`n").TrimEnd()
+          if ($published.tagName -cne "v$version" -or $published.isDraft -or $published.isPrerelease -or
+              ([string]$published.body).Replace("`r`n", "`n").TrimEnd() -cne $expected) {
+            throw 'Опубликованное описание выпуска не совпадает с файлом в коммите.'
+          }

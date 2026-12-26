@@ -21,6 +21,11 @@ jobs:
           git rev-parse --verify --quiet $base | Out-Null
           if ($LASTEXITCODE -ne 0) { Write-Host 'Базовый коммит недоступен — проверка пропущена.'; exit 0 }
           git diff --check $base HEAD
+      - name: Validate release notes
+        shell: pwsh
+        run: |
+          [xml]$props = Get-Content Directory.Build.props -Raw
+          ./scripts/validate-release-notes.ps1 -Product NetPulse -Version $props.Project.PropertyGroup.Version -SelfTest
       - name: Verify Windows PowerShell updater compatibility
         shell: powershell
         run: ./scripts/test-installed-updater-compat.ps1

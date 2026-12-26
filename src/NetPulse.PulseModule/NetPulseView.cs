@@ -141,7 +141,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     }
 
     public NetPulseView(TrafficSettings settings, string dataDirectory, Func<string, Task> launch,
-        Func<TrafficSettings, Task> save, Action<bool>? autostart = null, Func<Task<Uri?>>? checkUpdates = null,
+        Func<TrafficSettings, Task> save, Action<bool>? autostart = null, Func<Task<NetPulseReleaseInfo?>>? checkUpdates = null,
         Action<Uri>? openRelease = null, Func<Uri, Task>? installUpdate = null, Action? openLogs = null, DiagnosticLog? diagnosticLog = null)
     {
         Background = Surface;
@@ -232,24 +232,38 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         };
         if (checkUpdates is not null && openRelease is not null)
         {
-            Uri? release = null;
-            var open = Button("Открыть страницу релиза", () => { if (release is not null) openRelease(release); return Task.CompletedTask; });
+            NetPulseReleaseInfo? release = null;
+            var releaseNotes = new TextBlock { Foreground = Ink, FontSize = 14, TextWrapping = TextWrapping.Wrap };
+            var notesCard = Panel(Stack(Heading("Описание выпуска"), releaseNotes));
+            notesCard.IsVisible = false;
+            var open = Button("Открыть страницу релиза", () => { if (release is not null) openRelease(release.Url); return Task.CompletedTask; });
             open.IsEnabled = false;
             var install = Button("Скачать и установить обновление", async () =>
             {
-                if (release is not null && installUpdate is not null) await installUpdate(release);
+                if (release is not null && installUpdate is not null) await installUpdate(release.Url);
             });
             install.IsEnabled = false;
             var version = typeof(NetPulseView).Assembly.GetName().Version;
             _checkUpdates = async () =>
             {
-                release = await checkUpdates();
+                release = null;
+                open.IsEnabled = install.IsEnabled = false;
+                notesCard.IsVisible = false;
+                releaseNotes.Text = null;
+                _updateStatus.Text = "Проверка обновлений…";
+                try { release = await checkUpdates(); }
+                catch { _updateStatus.Text = "Не удалось проверить обновления."; throw; }
                 open.IsEnabled = release is not null;
                 install.IsEnabled = release is not null && installUpdate is not null;
-                _updateStatus.Text = (release is null ? "Новая версия не найдена" : "Доступна новая версия") + $" · Проверено {DateTime.Now:dd.MM.yyyy HH:mm:ss}";
+                _updateStatus.Text = (release is null ? "Новая версия не найдена" : $"Доступна версия {release.Version}") + $" · Проверено {DateTime.Now:dd.MM.yyyy HH:mm:ss}";
+                if (release is not null)
+                {
+                    releaseNotes.Text = release.DisplayNotes();
+                    notesCard.IsVisible = true;
+                }
             };
             pages.Add(Tab("О программе", Stack(Heading($"NetPulse {version?.ToString(3)}"), _updateStatus,
-                Buttons(Button("Проверить обновления", CheckForUpdatesAsync), install, open),
+                Buttons(Button("Проверить обновления", CheckForUpdatesAsync), install, open), notesCard,
                 openLogs is null ? Label("") : Button("Открыть журналы", () => { openLogs(); return Task.CompletedTask; }))));
 
         }

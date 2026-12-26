@@ -160,10 +160,17 @@ internal static class DashboardScenario
     internal static void Start(IClassicDesktopStyleApplicationLifetime desktop)
     {
         string directory = Path.Combine(Path.GetTempPath(), "NetPulse-dashboard-" + Guid.NewGuid().ToString("N"));
-        int launchCalls = 0, saveCalls = 0;
+        int launchCalls = 0, saveCalls = 0, updateChecks = 0, openCalls = 0, installCalls = 0;
+        var fixtureRelease = new NetPulseReleaseInfo(new Version(0, 1, 17),
+            new Uri("https://github.com/rkfsociety/NetPulse/releases/tag/v0.1.17"),
+            "# NetPulse 0.1.17\n## Что нового\n- Синтетическое описание выпуска.");
         var view = new NetPulseView(TrafficSettings.Default, directory,
             _ => { launchCalls++; throw new InvalidOperationException("Synthetic dashboard must not launch helper"); },
-            _ => { saveCalls++; throw new InvalidOperationException("Synthetic dashboard must not save settings"); });
+            _ => { saveCalls++; throw new InvalidOperationException("Synthetic dashboard must not save settings"); },
+            checkUpdates: () => ++updateChecks == 1 ? Task.FromResult<NetPulseReleaseInfo?>(fixtureRelease) :
+                Task.FromException<NetPulseReleaseInfo?>(new IOException("Synthetic check failure")),
+            openRelease: _ => { openCalls++; throw new InvalidOperationException("Synthetic dashboard must not open link"); },
+            installUpdate: _ => { installCalls++; throw new InvalidOperationException("Synthetic dashboard must not install update"); });
         var window = new Window
         {
             Width = 1280, Height = 900, Content = view,
@@ -261,7 +268,25 @@ internal static class DashboardScenario
                     [new ConnectionInfo(1, "TCP", "192.0.2.1:1234", "192.0.2.2:443")], adapters, 0);
                 render.Invoke(view, [filteringSnapshot, false, 0L, 0L, 0d, true]);
                 Check(Field<TextBlock>("_connectionCount").Text == "Записей соединений: 1", "filtering view counts observed records");
-                Check(launchCalls == 0 && saveCalls == 0, "synthetic dashboard does not launch helper or save settings");
+                // Проверяем реальную страницу обновлений без HTTP, открытия ссылок или установки.
+                var about = view.GetVisualDescendants().OfType<Button>().Single(b => b.Content is string title && title == "О программе");
+                about.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await view.CheckForUpdatesAsync();
+                await SettleLayoutAsync();
+                Check(view.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                    label.Text == fixtureRelease.DisplayNotes() && label.IsEffectivelyVisible && label.Bounds.Width > 0),
+                    "latest release notes are visible on actual update page");
+                Button InstallButton() => view.GetVisualDescendants().OfType<Button>().Single(b =>
+                    b.Content is string title && title == "Скачать и установить обновление");
+                Check(InstallButton().IsEnabled && Field<TextBlock>("_updateStatus").Text?.Contains("0.1.17") == true,
+                    "matching release version and action");
+                await view.CheckForUpdatesAsync();
+                await SettleLayoutAsync();
+                Check(!InstallButton().IsEnabled && !view.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                    label.Text == fixtureRelease.DisplayNotes() && label.IsEffectivelyVisible),
+                    "failed refresh clears stale release notes and actions");
+                Check(updateChecks == 2 && openCalls == 0 && installCalls == 0 &&
+                    launchCalls == 0 && saveCalls == 0, "synthetic checks have no network or installation side effects");
             }
             catch (Exception ex)
             {
