@@ -42,3 +42,23 @@ jobs:
         run: dotnet build NetPulse.sln -c Release --warnaserror
       - name: Regression checks
         run: dotnet run --project tests/NetPulse.Checks -c Release --no-build
+      - name: Native synthetic dashboard smoke
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          NETPULSE_PROFILE_DASHBOARD: '1'
+          NETPULSE_DASHBOARD_OUTPUT: ${{ runner.temp }}/netpulse-dashboard
+        run: |
+          dotnet build tests/NetPulse.Profile/NetPulse.Profile.csproj -c Release --warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/NetPulse.Profile -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path "$env:NETPULSE_DASHBOARD_OUTPUT/netpulse-dashboard-wide-synthetic.png") -or
+              !(Test-Path "$env:NETPULSE_DASHBOARD_OUTPUT/netpulse-dashboard-compact-synthetic.png")) {
+            throw 'Synthetic dashboard screenshots were not created.'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netpulse-dashboard-synthetic
+          path: ${{ runner.temp }}/netpulse-dashboard/*.png
+          if-no-files-found: error

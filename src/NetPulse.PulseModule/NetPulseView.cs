@@ -3,6 +3,7 @@ using PulseFeedback;
 using System.Net.NetworkInformation;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Automation;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -21,6 +22,8 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private static readonly IBrush DownloadColor = Brush.Parse("#35B8EA");
     private static readonly IBrush UploadColor = Brush.Parse("#39D4B3");
     private static readonly IBrush Ink = Brush.Parse("#F1F5F9");
+    private static readonly IBrush Inset = Brush.Parse("#121B27");
+    private static readonly IBrush Warning = Brush.Parse("#F3B75B");
     private readonly TrafficClient _client = new();
     private readonly PassiveTrafficMonitor _monitor;
     private readonly DiagnosticLog _log;
@@ -41,15 +44,31 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly TextBlock _noRules = Label("Правила приложений ещё не добавлены.");
     private readonly TextBlock _downloadRate = new() { Text = "—", FontSize = 28, TextWrapping = TextWrapping.Wrap, Foreground = DownloadColor, FontWeight = FontWeight.SemiBold };
     private readonly TextBlock _uploadRate = new() { Text = "—", FontSize = 28, TextWrapping = TextWrapping.Wrap, Foreground = UploadColor, FontWeight = FontWeight.SemiBold };
-    private readonly TextBlock _empty = new() { Text = "Запустите мониторинг, чтобы увидеть скорость выбранного адаптера.", Foreground = Muted, TextWrapping = TextWrapping.Wrap };
-    private readonly TrafficGraph _graph = new() { Height = 250 };
+    private readonly TextBlock _empty = new() { Text = "Запустите мониторинг, чтобы получить фактические данные.", Foreground = Muted, TextWrapping = TextWrapping.Wrap };
+    private readonly TrafficGraph _graph = new() { Height = 260 };
     private readonly ListBox _processes = new() { MaxHeight = 300 };
     private readonly TextBlock _processLabel = Label("Процессы (при фильтрации)");
     private readonly ConnectionsView _connections = new();
     private readonly ListBox _historyList = new() { MaxHeight = 450 };
     private readonly ListBox _rules = new() { MaxHeight = 240 };
-    private readonly TextBlock _adapters = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-    private readonly TextBlock _latency = new() { Text = "Проверка не запущена" };
+    private readonly TextBlock _windowTraffic = Value("—");
+    private readonly TextBlock _windowDirections = Label("Нет измерений");
+    private readonly TextBlock _sourceValue = Value("—", 22);
+    private readonly TextBlock _connectionCount = Label("Соединения: —");
+    private readonly TextBlock _sourceStatus = Label("Мониторинг остановлен");
+    private readonly TextBlock _sourceTotals = Label("Счётчики Windows: —");
+    private readonly TextBlock _sampleCount = Label("0 из 60 измерений");
+    private readonly TextBlock _peakRates = Label("Пиковая скорость: —");
+    private readonly TextBlock _adapterCaption = Label("Интерфейсы появятся после замера.");
+    private readonly StackPanel _adapterRows = new() { Spacing = 6 };
+    private AdapterInfo[] _displayAdapters = [];
+    private string? _displayAdapterId;
+    private bool _displayPassive;
+    private readonly TextBlock _historySummary = Label("Нет записей за выбранный период.");
+    private readonly TextBlock _latency = Label("Проверка не запущена");
+    private readonly TextBlock _latencyValue = Value("—");
+    private readonly TextBlock _jitterValue = Value("—");
+    private readonly TextBlock _lossValue = Value("—");
     private readonly ComboBox _mode = new() { ItemsSource = new[] { "Автоматический", "Игровой", "Рабочий", "Загрузка", "Экономный", "Пользовательский" } };
     private readonly ComboBox _priority = new() { ItemsSource = new[] { "Низкий", "Обычный", "Высокий" }, SelectedIndex = 1 };
     private readonly ComboBox _period = new() { ItemsSource = new[] { "Текущий час (UTC)", "Сутки (UTC)", "Неделя (UTC)", "Месяц (UTC)" }, SelectedIndex = 0 };
@@ -94,6 +113,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _monitor.Start();
         _start.Content = "Остановить мониторинг";
         _status.Text = "Читаю счётчики Windows без перехвата пакетов…";
+        ResetDashboard("Ожидание счётчиков Windows");
         await Task.CompletedTask;
     }
 
@@ -105,6 +125,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _previous = null;
         _history.ResetSession();
         _status.Text = "Ожидание подтверждения UAC для фильтрации…";
+        ResetDashboard("Ожидание подтверждения фильтрации");
         try
         {
             await _client.StartAsync(_settings, _launch);
@@ -152,7 +173,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             {
                 string selected = _adapterIds[index];
                 _monitor.SelectedId = selected;
-                _graph.Clear();
+                ResetDashboard("Ожидание нового измерения адаптера");
                 _graphInterrupted = true;
                 await Guard(async () =>
                 {
@@ -192,9 +213,13 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         {
                 ("Обзор", Overview()),
                 Tab("Соединения", _connections),
-                Tab("История", Stack(Heading("История трафика"), Field("Период", _period), _noHistory, _historyList)),
-                Tab("Задержка", Stack(Heading("Проверка задержки"), Field("Узел для ICMP", _host),
-                    _probeButton, Panel(_latency))),
+                Tab("История", HistoryPage()),
+                Tab("Задержка", Stack(Heading("Проверка задержки"),
+                    Label("ICMP измеряется только после ручного запуска для указанного узла."),
+                    Field("Узел для ICMP", _host), _probeButton, _latency,
+                    MetricGrid(MetricCard("Средняя задержка", _latencyValue, Accent),
+                        MetricCard("Джиттер", _jitterValue, Accent),
+                        MetricCard("Потери", _lossValue, Warning)))),
                 Tab("Правила", Stack(Heading("Общие ограничения"), Field("Режим", _mode),
                     Columns(Field("Входящий предел, КиБ/с", _globalDown), Field("Исходящий предел, КиБ/с", _globalUp)),
                     Heading("Правило приложения"), Field("Исполняемый файл", _path),
@@ -306,36 +331,118 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _status.Foreground = Muted;
         _status.TextWrapping = TextWrapping.Wrap;
         var heading = Stack(
-            new TextBlock { Text = "СЕТЬ", Foreground = Accent, FontSize = 11, FontWeight = FontWeight.SemiBold },
-            new TextBlock { Text = "NetPulse", FontSize = 27, FontWeight = FontWeight.SemiBold, Foreground = Ink },
-            Label("Мониторинг сетевого трафика"));
+            new TextBlock { Text = "NetPulse", FontSize = 26, FontWeight = FontWeight.SemiBold, Foreground = Ink },
+            Label("Скорость сети и состояние интерфейсов"));
         heading.Spacing = 3;
         var startArea = Stack(_start, _status);
         startArea.Spacing = 6;
-        var header = Columns(heading, Panel(startArea));
+        var header = Columns(heading, startArea, "1.5*,16,*", 560);
         var top = Stack(header, navigation, _feedback);
-        top.Spacing = 12;
+        top.Spacing = 9;
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 12 };
         root.Children.Add(top);
         Grid.SetRow(viewport, 1);
         root.Children.Add(viewport);
-        Content = new Border { MaxWidth = 1400, Padding = new Thickness(18), Child = root };
+        Content = new Border { MaxWidth = 1600, Padding = new Thickness(16), Child = root };
     }
 
     private Control Overview()
     {
         _adapterSelection.HorizontalAlignment = HorizontalAlignment.Stretch;
-        var adapter = Panel(Field("Сетевой адаптер", _adapterSelection));
         var legend = new WrapPanel();
-        legend.Children.Add(new TextBlock { Text = "●  Входящий", Foreground = DownloadColor, Margin = new Thickness(0, 0, 18, 0), FontSize = 12 });
-        legend.Children.Add(new TextBlock { Text = "●  Исходящий", Foreground = UploadColor, FontSize = 12 });
-        var title = Stack(Heading("Скорость сейчас"), Columns(
-            RateCard("↓  Приём", _downloadRate, DownloadColor),
-            RateCard("↑  Передача", _uploadRate, UploadColor)));
-        var chart = Panel(Stack(Heading("Последние 60 измеренных интервалов"), legend, _graph));
-        var overview = Stack(adapter, _empty, title, chart, _processLabel, _processes, _adapters);
+        legend.Children.Add(new TextBlock { Text = "●  Приём", Foreground = DownloadColor, Margin = new Thickness(0, 0, 18, 0), FontSize = 13 });
+        legend.Children.Add(new TextBlock { Text = "●  Передача", Foreground = UploadColor, FontSize = 13 });
+        var metrics = MetricGrid(
+            MetricCard("↓  Приём", _downloadRate, DownloadColor),
+            MetricCard("↑  Передача", _uploadRate, UploadColor),
+            MetricCard("Объём на графике", _windowTraffic, Accent, _windowDirections),
+            MetricCard("Источник трафика", _sourceValue, Accent, _connectionCount));
+
+        var chartContent = Stack(Heading("Динамика трафика"), legend, _sampleCount, _graph, _peakRates,
+            Label("До 60 непрерывных измерений · местное время конца интервала"));
+        chartContent.Spacing = 8;
+        var chart = Panel(chartContent);
+
+        var adapterContent = Stack(Heading("Источник данных"), Field("Предпочтительный адаптер", _adapterSelection),
+            _sourceStatus, new Border { Height = 1, Background = Line, Margin = new Thickness(0, 5) },
+            _sourceTotals);
+        adapterContent.Spacing = 12;
+        var details = Panel(adapterContent);
+
+        var interfaces = Panel(Stack(Heading("Обнаруженные интерфейсы"), _adapterCaption, _adapterRows));
+        var processCard = Panel(Stack(_processLabel, _processes));
+        processCard.IsVisible = false;
+        _processLabel.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty) processCard.IsVisible = _processLabel.IsVisible;
+        };
+        var overview = Stack(Heading("Обзор сети"), _empty, metrics,
+            Columns(chart, details, "2.5*,12,*", 860), interfaces, processCard);
         overview.Spacing = 12;
         return overview;
+    }
+
+    private Control HistoryPage()
+    {
+        _historyList.ItemTemplate = new FuncDataTemplate<TrafficDisplay.HistoryRow>((row, _) =>
+        {
+            if (row is null) return new Border();
+            var name = new TextBlock { Text = row.DisplayName, FontSize = 15, FontWeight = FontWeight.SemiBold,
+                Foreground = Ink, TextWrapping = TextWrapping.Wrap };
+            ToolTip.SetTip(name, row.Path);
+            var identity = Stack(name, Label(row.IsAdapter ? "Счётчики адаптера" : "Учтено для приложения"));
+            var rates = new WrapPanel();
+            rates.Children.Add(new TextBlock { Text = $"↓  {TrafficDisplay.Bytes(row.Down)}", Foreground = DownloadColor,
+                FontSize = 14, Margin = new Thickness(0, 0, 20, 4), TextWrapping = TextWrapping.Wrap });
+            rates.Children.Add(new TextBlock { Text = $"↑  {TrafficDisplay.Bytes(row.Up)}", Foreground = UploadColor,
+                FontSize = 14, TextWrapping = TextWrapping.Wrap });
+            return new Border
+            {
+                Background = Inset, CornerRadius = new CornerRadius(8), Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 5), Child = Stack(identity, rates)
+            };
+        });
+        return Stack(Heading("История трафика"), Field("Период", _period), _historySummary,
+            Label("Записи адаптеров и приложений относятся к разным режимам; это не единый итог трафика устройства."),
+            _noHistory, _historyList);
+    }
+
+    private static TextBlock Value(string text, double fontSize = 28) => new()
+    {
+        Text = text, FontSize = fontSize, FontWeight = FontWeight.SemiBold,
+        Foreground = Ink, TextWrapping = TextWrapping.Wrap
+    };
+
+    private static Border MetricCard(string label, TextBlock value, IBrush color, Control? detail = null)
+    {
+        var accent = new Border { Width = 24, Height = 3, Background = color,
+            CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left };
+        var stack = Stack(accent, Label(label), value);
+        if (detail is not null) stack.Children.Add(detail);
+        stack.Spacing = 6;
+        return Panel(stack);
+    }
+
+    private static Grid MetricGrid(params Control[] cards)
+    {
+        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        foreach (var card in cards) grid.Children.Add(card);
+        int columns = 0;
+        void SetColumns(int next)
+        {
+            if (next == columns) return;
+            columns = next;
+            grid.ColumnDefinitions = new ColumnDefinitions(string.Join(",", Enumerable.Repeat("*", columns)));
+            grid.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", (cards.Length + columns - 1) / columns)));
+            for (int i = 0; i < cards.Length; i++)
+            {
+                Grid.SetColumn(cards[i], i % columns);
+                Grid.SetRow(cards[i], i / columns);
+            }
+        }
+        SetColumns(Math.Min(2, cards.Length));
+        grid.SizeChanged += (_, e) => SetColumns(Math.Min(TrafficDisplay.MetricColumns(e.NewSize.Width), cards.Length));
+        return grid;
     }
 
     private static Border Panel(Control content) => new()
@@ -343,17 +450,6 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         Background = Card, BorderBrush = Line, BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(12), Padding = new Thickness(14), Child = content
     };
-
-    private static Border RateCard(string label, TextBlock value, IBrush color)
-    {
-        var caption = Label(label);
-        caption.Foreground = color;
-        var accent = new Border { Width = 24, Height = 3, Background = color,
-            CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left };
-        var stack = Stack(accent, caption, value);
-        stack.Spacing = 5;
-        return Panel(stack);
-    }
 
     private static TextBlock Label(string text) => new() { Text = text, FontSize = 13, Foreground = Muted, TextWrapping = TextWrapping.Wrap };
     private static StackPanel Stack(params Control[] controls)
@@ -363,7 +459,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         return panel;
     }
     private static (string, Control) Tab(string title, Control content) => (title, Panel(content));
-    private static TextBlock Heading(string text) => new() { Text = text, FontSize = 17, FontWeight = FontWeight.SemiBold, Foreground = Ink };
+    private static TextBlock Heading(string text) => new() { Text = text, FontSize = 19, FontWeight = FontWeight.SemiBold, Foreground = Ink, TextWrapping = TextWrapping.Wrap };
     private static StackPanel Field(string label, Control control)
     {
         AutomationProperties.SetName(control, label);
@@ -374,9 +470,9 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
 
     internal static bool UseCompactColumns(double width) => width > 0 && width < 560;
 
-    private static Grid Columns(Control left, Control right)
+    private static Grid Columns(Control left, Control right, string expanded = "*,12,*", double threshold = 560)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*"),
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(expanded),
             RowDefinitions = new RowDefinitions("Auto") };
         grid.Children.Add(left);
         Grid.SetColumn(right, 2);
@@ -384,12 +480,12 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         bool compact = false;
         grid.SizeChanged += (_, e) =>
         {
-            bool next = UseCompactColumns(e.NewSize.Width);
+            bool next = e.NewSize.Width > 0 && e.NewSize.Width < threshold;
             if (next == compact) return;
             compact = next;
             // Keep the same controls/focus and handlers; only move the right
             // cell below the left when the embedded host is narrow.
-            grid.ColumnDefinitions = new ColumnDefinitions(compact ? "*" : "*,12,*");
+            grid.ColumnDefinitions = new ColumnDefinitions(compact ? "*" : expanded);
             grid.RowDefinitions = new RowDefinitions(compact ? "Auto,10,Auto" : "Auto");
             Grid.SetColumn(right, compact ? 0 : 2);
             Grid.SetRow(right, compact ? 2 : 0);
@@ -527,21 +623,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
                     up = counter.UploadBytes - previous.UploadBytes;
                 }
             }
-            var ids = s.Adapters.Select(a => a.Description).ToArray();
-            _renderingAdapters = true;
-            try
-            {
-                if (!_adapterIds.SequenceEqual(ids))
-                {
-                    _adapterIds = ids;
-                    _adapterSelection.ItemsSource = s.Adapters.Select(a => a.Name).ToArray();
-                }
-                // Временный fallback не переписывает сохранённый предпочтительный адаптер.
-                int preferredIndex = Array.IndexOf(_adapterIds, _monitor.SelectedId ?? counter.Id);
-                _adapterSelection.SelectedIndex = preferredIndex;
-                _adapterSelection.PlaceholderText = preferredIndex < 0 ? $"Предпочтительный недоступен · {counter.Name}" : "Выберите адаптер";
-            }
-            finally { _renderingAdapters = false; }
+
         }
         if (s.Counter is null)
             sameSource = _client.Running && _previous is not null && _previous.Counter is null;
@@ -564,21 +646,137 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             string rates = measured ? $"↓ {d / elapsed / 1024:F1}  ↑ {u / elapsed / 1024:F1} КиБ/с" : "↓ —  ↑ — КиБ/с";
             lines.Add($"{Path.GetFileName(p.Path)}  [{p.Pid}]  {rates}  |  {(p.DownloadBytes + p.UploadBytes) / 1024:N0} КиБ");
         }
-        _downloadRate.Text = measured ? $"{down / elapsed / 1024:F1} КиБ/с" : "—";
-        _uploadRate.Text = measured ? $"{up / elapsed / 1024:F1} КиБ/с" : "—";
-        if (measured) _graph.Add(down / elapsed, up / elapsed);
-        else _graph.Clear();
+        RenderDashboard(s, measured, down, up, elapsed, _client.Running);
         _graphInterrupted = false;
         _processes.ItemsSource = lines;
         if (_pageIndex == 1) _connections.Update(s.Connections);
-        _processLabel.IsVisible = s.Counter is null;
-        _processes.IsVisible = s.Counter is null;
-        _adapters.Text = s.Counter is null ? string.Join(Environment.NewLine, s.Adapters.Select(a => $"{a.Name} {(a.Up ? "Подключён" : "Отключён")}")) : "";
+        _processLabel.IsVisible = _client.Running;
+        _processes.IsVisible = _client.Running;
         _status.Text = s.Counter is not null ? "Пассивный мониторинг активен. Счётчики выбранного адаптера." :
             _monitor.Running ? "Нет доступных счётчиков сетевых адаптеров." :
             $"Фильтрация активна. Не сопоставлено с процессом: {s.UnattributedBytes / 1024:N0} КиБ";
         _previous = s;
         if (_pageIndex == 2) RenderHistory();
+    }
+
+    // Проекция уже полученного снимка: не запускает мониторинг, ICMP,
+    // WinDivert и не меняет ни настройки, ни накопленную историю.
+    private void RenderDashboard(TrafficSnapshot snapshot, bool measured, long down, long up, double elapsed, bool filtering)
+    {
+        // Единый факт принятого измерения: даже если upstream считает интервал
+        // допустимым, при разрыве временного ряда график отвергает точку и
+        // карточки не показывают скорость, отсутствующую на графике.
+        bool accepted = measured && elapsed > 0 && double.IsFinite(elapsed) && down >= 0 && up >= 0 &&
+            _graph.Add(down / elapsed, up / elapsed, down, up, snapshot.Time);
+        if (accepted)
+        {
+            _downloadRate.Text = TrafficDisplay.Rate(down / elapsed);
+            _uploadRate.Text = TrafficDisplay.Rate(up / elapsed);
+        }
+        else
+        {
+            _downloadRate.Text = _uploadRate.Text = "—";
+            _graph.Clear();
+        }
+        decimal? downloaded = _graph.Downloaded, uploaded = _graph.Uploaded;
+        _windowTraffic.Text = TrafficDisplay.Bytes(downloaded + uploaded);
+        _windowDirections.Text = downloaded is not null && uploaded is not null
+            ? $"↓ {TrafficDisplay.Bytes(downloaded)}  ·  ↑ {TrafficDisplay.Bytes(uploaded)}" : "Нет измерений";
+        _sampleCount.Text = $"{_graph.SampleCount} из {TrafficWindow.Capacity} измерений";
+        _peakRates.Text = _graph.SampleCount > 0
+            ? $"Пик: ↓ {TrafficDisplay.Rate(_graph.PeakDownload)}  ·  ↑ {TrafficDisplay.Rate(_graph.PeakUpload)}"
+            : "Пиковая скорость: —";
+        _connectionCount.Text = filtering ? $"Записей соединений: {snapshot.Connections.Length}" : "Соединения: —";
+        _empty.IsVisible = _graph.SampleCount == 0;
+        _empty.Text = "Скорость появится после двух последовательных замеров одного источника.";
+
+        if (snapshot.Counter is { } counter)
+        {
+            var ids = snapshot.Adapters.Select(a => a.Description).ToArray();
+            _renderingAdapters = true;
+            try
+            {
+                if (!_adapterIds.SequenceEqual(ids))
+                {
+                    _adapterIds = ids;
+                    _adapterSelection.ItemsSource = snapshot.Adapters.Select(a => a.Name).ToArray();
+                }
+                // Временный fallback не переписывает сохранённый предпочтительный адаптер.
+                int preferredIndex = Array.IndexOf(_adapterIds, _monitor.SelectedId ?? counter.Id);
+                _adapterSelection.SelectedIndex = preferredIndex;
+                _adapterSelection.PlaceholderText = preferredIndex < 0 ? $"Предпочтительный недоступен · {counter.Name}" : "Выберите адаптер";
+            }
+            finally { _renderingAdapters = false; }
+            _sourceValue.Text = counter.Name;
+            _sourceStatus.Text = $"Пассивный мониторинг · {counter.Name}\nСчётчики Windows, без перехвата пакетов";
+            _sourceStatus.Foreground = UploadColor;
+            _sourceTotals.Text = $"Суммарные счётчики интерфейса (не за сеанс)\n↓ {TrafficDisplay.Bytes(counter.DownloadBytes)}\n↑ {TrafficDisplay.Bytes(counter.UploadBytes)}";
+        }
+        else
+        {
+            _sourceValue.Text = filtering ? "Процессы" : "Нет счётчиков";
+            _sourceStatus.Text = filtering ? "Фильтрация активна · учтённые процессы" : "Нет доступных счётчиков Windows";
+            _sourceStatus.Foreground = filtering ? Warning : Muted;
+            _sourceTotals.Text = filtering ? $"Не сопоставлено с процессом: {TrafficDisplay.Bytes(snapshot.UnattributedBytes)}"
+                : "Счётчики Windows: —";
+        }
+        RenderAdapters(snapshot.Adapters, snapshot.Counter?.Id, !filtering);
+    }
+
+    private void RenderAdapters(AdapterInfo[] adapters, string? selectedId, bool passive)
+    {
+        if (_displayPassive == passive && _displayAdapterId == selectedId && _displayAdapters.SequenceEqual(adapters) &&
+            adapters.Length > 0)
+            return;
+        _displayAdapters = adapters.ToArray();
+        _displayAdapterId = selectedId;
+        _displayPassive = passive;
+        _adapterRows.Children.Clear();
+        _adapterCaption.Text = adapters.Length == 0 ? "Нет обнаруженных интерфейсов."
+            : passive ? $"Интерфейсов с доступными счётчиками: {adapters.Length}"
+            : $"Обнаружено: {adapters.Length} · подключено: {adapters.Count(a => a.Up)}";
+        foreach (var adapter in adapters)
+        {
+            bool selected = passive && selectedId is not null && adapter.Description == selectedId;
+            var name = new TextBlock { Text = adapter.Name, Foreground = Ink, FontSize = 14,
+                FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+            Control information = passive ? name : Stack(name, Label(adapter.Description));
+            var state = new TextBlock
+            {
+                Text = selected ? "●  Источник" : passive ? "●  Счётчики доступны" : adapter.Up ? "●  Подключён" : "Отключён",
+                Foreground = selected || adapter.Up ? UploadColor : Muted, FontSize = 13,
+                TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center
+            };
+            var row = Columns(information, state, "2*,12,*", 400);
+            _adapterRows.Children.Add(new Border
+            {
+                Child = row, Padding = new Thickness(12, 8), CornerRadius = new CornerRadius(8),
+                Background = selected ? Brush.Parse("#193A4C") : Inset,
+                BorderBrush = selected ? Accent : Line, BorderThickness = new Thickness(1)
+            });
+        }
+    }
+
+    private void ResetDashboard(string reason)
+    {
+        _graph.Clear();
+        _downloadRate.Text = _uploadRate.Text = _windowTraffic.Text = _sourceValue.Text = "—";
+        _windowDirections.Text = "Нет измерений";
+        _connectionCount.Text = "Соединения: —";
+        _sourceStatus.Text = reason;
+        _sourceStatus.Foreground = Muted;
+        _sourceTotals.Text = "Счётчики Windows: —";
+        _sampleCount.Text = $"0 из {TrafficWindow.Capacity} измерений";
+        _peakRates.Text = "Пиковая скорость: —";
+        _empty.Text = reason;
+        _empty.IsVisible = true;
+        _displayAdapters = [];
+        _displayAdapterId = null;
+        _displayPassive = false;
+        _adapterRows.Children.Clear();
+        _adapterCaption.Text = "Интерфейсы появятся после замера.";
+        _processLabel.IsVisible = _processes.IsVisible = false;
+        _processes.ItemsSource = Array.Empty<string>();
     }
 
     private void RenderHistory()
@@ -592,8 +790,10 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             3 => new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero),
             _ => day.AddHours(now.Hour)
         };
-        _historyList.ItemsSource = _history.Since(start).GroupBy(e => e.Path)
-            .Select(g => $"{g.Key}  ↓ {g.Sum(e => e.DownloadBytes) / 1048576.0:F2}  ↑ {g.Sum(e => e.UploadBytes) / 1048576.0:F2} МиБ").ToArray();
+        var rows = TrafficDisplay.HistoryRows(_history.Since(start));
+        _historyList.ItemsSource = rows;
+        _historySummary.Text = rows.Length == 0 ? "Нет записей за выбранный период." :
+            $"Адаптеры: {rows.Count(r => r.IsAdapter)}  ·  Приложения: {rows.Count(r => !r.IsAdapter)}";
         _noHistory.IsVisible = _historyList.ItemCount == 0;
         _historyList.IsVisible = !_noHistory.IsVisible;
     }
@@ -608,10 +808,15 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         try
         {
             _latency.Text = "Измерение…";
+            _latencyValue.Text = _jitterValue.Text = _lossValue.Text = "—";
             while (true)
             {
                 var result = await LatencyProbe.MeasureAsync(host, stop.Token);
-                _latency.Text = $"Средняя задержка: {result.AverageMs?.ToString("F1") ?? "—"} мс, джиттер: {result.JitterMs?.ToString("F1") ?? "—"} мс, потери: {result.LossPercent:F0} %";
+                _latency.Text = $"Последнее измерение · {DateTime.Now:HH:mm:ss}";
+                _latencyValue.Text = result.AverageMs is double delay ? $"{delay:F1} мс" : "—";
+                _jitterValue.Text = result.JitterMs is double jitter ? $"{jitter:F1} мс" : "—";
+                _lossValue.Text = $"{result.LossPercent:F0}%";
+                _lossValue.Foreground = result.LossPercent > 0 ? Warning : Ink;
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -628,8 +833,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         _start.Content = "Запустить мониторинг";
         _status.Text = "Мониторинг остановлен";
         _empty.IsVisible = true;
-        _graph.Clear();
-        _downloadRate.Text = _uploadRate.Text = "—";
+        ResetDashboard("Мониторинг остановлен");
         MonitoringStopped?.Invoke();
     }
     public async ValueTask DisposeAsync()

@@ -5,6 +5,8 @@ using Avalonia.Interactivity;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Media.Imaging;
+using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -14,15 +16,25 @@ using PCPulse.Contracts;
 
 internal sealed class ProfileApp : Application
 {
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        if (Environment.GetEnvironmentVariable("NETPULSE_PROFILE_DASHBOARD") == "1")
+            RequestedThemeVariant = ThemeVariant.Dark;
+        Styles.Add(new FluentTheme());
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var window = new Window { Width = 1100, Height = 700, Content = ProfileScenario.Create(), Title = "NetPulse 500 profile" };
-            desktop.MainWindow = window;
-            ProfileScenario.Completed = _ => window.Close();
+            if (Environment.GetEnvironmentVariable("NETPULSE_PROFILE_DASHBOARD") == "1")
+                DashboardScenario.Start(desktop);
+            else
+            {
+                var window = new Window { Width = 1100, Height = 700, Content = ProfileScenario.Create(), Title = "NetPulse 500 profile" };
+                desktop.MainWindow = window;
+                ProfileScenario.Completed = _ => window.Close();
+            }
         }
         base.OnFrameworkInitializationCompleted();
     }
@@ -141,8 +153,113 @@ internal static class ProfileScenario
 
 }
 
+// Проверка визуальной проекции на синтетических снимках. Ни один вызов
+// не запускает мониторинг, ICMP, UAC, фильтрацию или реальный updater.
+internal static class DashboardScenario
+{
+    internal static void Start(IClassicDesktopStyleApplicationLifetime desktop)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NetPulse-dashboard-" + Guid.NewGuid().ToString("N"));
+        int launchCalls = 0, saveCalls = 0;
+        var view = new NetPulseView(TrafficSettings.Default, directory,
+            _ => { launchCalls++; throw new InvalidOperationException("Synthetic dashboard must not launch helper"); },
+            _ => { saveCalls++; throw new InvalidOperationException("Synthetic dashboard must not save settings"); });
+        var window = new Window
+        {
+            Width = 1280, Height = 900, Content = view,
+            Title = "NetPulse · синтетический стенд", Background = Avalonia.Media.Brush.Parse("#0D131D")
+        };
+        desktop.MainWindow = window;
+        var type = typeof(NetPulseView);
+        T Field<T>(string name) => (T)type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(view)!;
+        var render = type.GetMethod("RenderDashboard", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void Check(bool success, string name)
+        {
+            if (!success) throw new InvalidOperationException(name);
+            Console.WriteLine("OK " + name);
+        }
+        void Screenshot(string filename)
+        {
+            string? output = Environment.GetEnvironmentVariable("NETPULSE_DASHBOARD_OUTPUT");
+            if (string.IsNullOrWhiteSpace(output)) return;
+            Directory.CreateDirectory(output);
+            int width = (int)Math.Ceiling(view.Bounds.Width), height = (int)Math.Ceiling(view.Bounds.Height);
+            Check(width > 0 && height > 0, "native layout measured");
+            using var bitmap = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+            bitmap.Render(view);
+            using var file = File.Create(Path.Combine(output, filename));
+            bitmap.Save(file);
+            Check(file.Length > 0, "rendered synthetic PNG");
+        }
+        window.Opened += async (_, _) =>
+        {
+            int exit = 0;
+            try
+            {
+                await Task.Delay(300);
+                Field<TextBlock>("_status").Text = "СИНТЕТИЧЕСКИЙ СНИМОК · мониторинг не запускался";
+                Check(Field<TextBlock>("_downloadRate").Text == "—", "initial no data");
+                var start = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+                var adapters = new[] { new AdapterInfo("Ethernet (стенд)", "fixture-ethernet", 0, true),
+                    new AdapterInfo("Wi-Fi (стенд)", "fixture-wifi", 0, true) };
+                long cumulativeDown = 0, cumulativeUp = 0;
+                TrafficSnapshot Snapshot(int index) => new(start.AddSeconds(index), [], [], adapters, 0)
+                    { Counter = new AdapterCounter("fixture-ethernet", "Ethernet (стенд)", cumulativeDown, cumulativeUp) };
+                render.Invoke(view, [Snapshot(0), false, 0L, 0L, 0d, false]);
+                Check(Field<TextBlock>("_windowTraffic").Text == "—", "initial interval not invented");
+                for (int i = 1; i <= 60; i++)
+                {
+                    long down = (long)(1048576 * (2 + Math.Sin(i / 5.0)));
+                    long up = (long)(262144 * (2 + Math.Cos(i / 8.0)));
+                    cumulativeDown += down;
+                    cumulativeUp += up;
+                    render.Invoke(view, [Snapshot(i), true, down, up, 1d, false]);
+                }
+                Check(Field<TextBlock>("_sampleCount").Text.StartsWith("60 ", StringComparison.Ordinal), "actual sample count");
+                Check(Field<TextBlock>("_sourceValue").Text == "Ethernet (стенд)", "actual source label");
+                Check(Field<TextBlock>("_connectionCount").Text == "Соединения: —", "passive view does not assert connection count");
+                Check(Field<StackPanel>("_adapterRows").Children.Count == 2 &&
+                    Field<ComboBox>("_adapterSelection").SelectedIndex == 0, "adapter rows and selected source");
+                Check(Field<TextBlock>("_downloadRate").Text != "—" && Field<TextBlock>("_windowTraffic").Text != "—", "measured rates and volume");
+                for (int attempt = 0; attempt < 20 && view.Bounds.Width < 920; attempt++) await Task.Delay(50);
+                Check(view.Bounds.Width >= 920, "wide viewport");
+                Screenshot("netpulse-dashboard-wide-synthetic.png");
+                window.Width = 680;
+                window.Height = 800;
+                for (int attempt = 0; attempt < 20 && view.Bounds.Width >= 920; attempt++) await Task.Delay(50);
+                Check(view.Bounds.Width > 0 && view.Bounds.Width < 920, "compact viewport");
+                Screenshot("netpulse-dashboard-compact-synthetic.png");
+                // Даже ошибочно переданный признак измерения не должен рисовать
+                // скорость, если реальная временная координата выпала из окна.
+                render.Invoke(view, [Snapshot(67), true, 100L, 50L, 1d, false]);
+                Check(Field<TextBlock>("_sampleCount").Text.StartsWith("0 ", StringComparison.Ordinal) &&
+                    Field<TextBlock>("_windowTraffic").Text == "—" && Field<TextBlock>("_downloadRate").Text == "—",
+                    "rejected timestamp clears rates and graph instead of fabricating zero");
+                var filteringSnapshot = new TrafficSnapshot(start.AddSeconds(68), [],
+                    [new ConnectionInfo(1, "TCP", "192.0.2.1:1234", "192.0.2.2:443")], adapters, 0);
+                render.Invoke(view, [filteringSnapshot, false, 0L, 0L, 0d, true]);
+                Check(Field<TextBlock>("_connectionCount").Text == "Записей соединений: 1", "filtering view counts observed records");
+                Check(launchCalls == 0 && saveCalls == 0, "synthetic dashboard does not launch helper or save settings");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex);
+                exit = 1;
+            }
+            finally
+            {
+                try { await view.DisposeAsync(); }
+                catch (Exception ex) { Console.Error.WriteLine(ex); exit = 1; }
+                try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+                catch (Exception ex) { Console.Error.WriteLine(ex); exit = 1; }
+                desktop.Shutdown(exit);
+            }
+        };
+    }
+}
+
 internal static class Program
 {
     [STAThread]
-    public static void Main() => AppBuilder.Configure<ProfileApp>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
+    public static int Main() => AppBuilder.Configure<ProfileApp>().UsePlatformDetect().StartWithClassicDesktopLifetime([]);
 }

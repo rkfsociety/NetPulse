@@ -47,6 +47,44 @@ Check(TrafficGraph.IsMeasuredInterval(1, false, true, true) &&
       !TrafficGraph.IsMeasuredInterval(1, false, true, false),
     "График NetPulse не объединяет скрытые, длительные, сменившие источник или сброшенные интервалы");
 
+Check(TrafficDisplay.Rate(null) == "—" && TrafficDisplay.Rate(double.NaN) == "—" &&
+      TrafficDisplay.Rate(-1) == "—" && TrafficDisplay.Rate(0).StartsWith("0 ", StringComparison.Ordinal) &&
+      TrafficDisplay.RateScale(1024).Unit == "КиБ/с" &&
+      TrafficDisplay.RateScale(1048576).Unit == "МиБ/с" &&
+      TrafficDisplay.RateScale(1073741824).Unit == "ГиБ/с",
+    "Скорость показывает реальные единицы, неизвестное значение не становится нулём");
+Check(TrafficDisplay.MetricColumns(439) == 1 && TrafficDisplay.MetricColumns(440) == 2 &&
+      TrafficDisplay.MetricColumns(919) == 2 && TrafficDisplay.MetricColumns(920) == 4,
+    "Четыре карточки NetPulse адаптируются по измеренной ширине");
+var displayWindow = new TrafficWindow();
+var displayTime = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+Check(displayWindow.Downloaded is null && displayWindow.PeakDownload is null,
+    "Пустое окно не выдаёт нулевой измеренный трафик");
+for (int i = 0; i < 61; i++)
+    displayWindow.Add(new TrafficPoint(displayTime.AddSeconds(i), i, i * 2, i, i * 2));
+Check(displayWindow.Count == 60 && displayWindow.Downloaded == 1830 && displayWindow.Uploaded == 3660 &&
+      displayWindow.PeakDownload == 60 && displayWindow.PeakUpload == 120,
+    "Объём и пик относятся только к 60 сохранённым интервалам");
+Check(TrafficWindow.Position(displayTime, displayTime.AddSeconds(4), displayTime.AddSeconds(1)) == .25 &&
+      TrafficWindow.Position(displayTime, displayTime, displayTime) == 1,
+    "Координата графика учитывает реальное время, а не порядковый номер");
+Check(!displayWindow.Add(new TrafficPoint(displayTime.AddSeconds(67), 0, 0, 0, 0)) &&
+      displayWindow.Count == 0 && displayWindow.Downloaded is null,
+    "Разрыв по времени очищает серию и отвергает неподтверждённую точку");
+Check(displayWindow.Add(new TrafficPoint(displayTime.AddSeconds(68), 0, 0, 0, 0)) &&
+      displayWindow.Count == 1 && displayWindow.Downloaded == 0,
+    "Новый фактический нулевой замер принимается после разрыва");
+displayWindow.Add(new TrafficPoint(displayTime.AddSeconds(69), double.NaN, 0, 0, 0));
+Check(displayWindow.Count == 0 && displayWindow.Downloaded is null,
+    "Некорректный замер сбрасывает окно без выдуманного нуля");
+var displayRows = TrafficDisplay.HistoryRows([
+    new UsageEntry(displayTime, "Адаптер: Ethernet", 10, 20),
+    new UsageEntry(displayTime.AddHours(1), "Адаптер: Ethernet", 30, 40),
+    new UsageEntry(displayTime, "C:\\Apps\\example.exe", 100, 200)]);
+Check(displayRows.Length == 2 && displayRows[0].IsAdapter && displayRows[0].Down == 40 &&
+      displayRows[0].Up == 60 && !displayRows[1].IsAdapter && displayRows[1].Down == 100,
+    "История раздельно группирует фактические записи адаптера и приложения без смешивания");
+
 if (OperatingSystem.IsWindows())
 {
     using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
