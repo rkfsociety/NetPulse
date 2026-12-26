@@ -188,7 +188,7 @@ internal static class DashboardScenario
             using var bitmap = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
             bitmap.Render(view);
             using var file = File.Create(Path.Combine(output, filename));
-            bitmap.Save(file);
+            bitmap.Save(file, new PngBitmapEncoderOptions());
             Check(file.Length > 0, "rendered synthetic PNG");
         }
         window.Opened += async (_, _) =>
@@ -215,7 +215,7 @@ internal static class DashboardScenario
                     cumulativeUp += up;
                     render.Invoke(view, [Snapshot(i), true, down, up, 1d, false]);
                 }
-                Check(Field<TextBlock>("_sampleCount").Text.StartsWith("60 ", StringComparison.Ordinal), "actual sample count");
+                Check(Field<TextBlock>("_sampleCount").Text?.StartsWith("60 ", StringComparison.Ordinal) == true, "actual sample count");
                 Check(Field<TextBlock>("_sourceValue").Text == "Ethernet (стенд)", "actual source label");
                 Check(Field<TextBlock>("_connectionCount").Text == "Соединения: —", "passive view does not assert connection count");
                 Check(Field<StackPanel>("_adapterRows").Children.Count == 2 &&
@@ -232,7 +232,7 @@ internal static class DashboardScenario
                 // Даже ошибочно переданный признак измерения не должен рисовать
                 // скорость, если реальная временная координата выпала из окна.
                 render.Invoke(view, [Snapshot(67), true, 100L, 50L, 1d, false]);
-                Check(Field<TextBlock>("_sampleCount").Text.StartsWith("0 ", StringComparison.Ordinal) &&
+                Check(Field<TextBlock>("_sampleCount").Text?.StartsWith("0 ", StringComparison.Ordinal) == true &&
                     Field<TextBlock>("_windowTraffic").Text == "—" && Field<TextBlock>("_downloadRate").Text == "—",
                     "rejected timestamp clears rates and graph instead of fabricating zero");
                 var filteringSnapshot = new TrafficSnapshot(start.AddSeconds(68), [],
