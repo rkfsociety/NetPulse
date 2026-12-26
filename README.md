@@ -102,7 +102,7 @@ diff с сохранением повторов и неизменённых ст
 
 ## Сборка и проверки
 
-Нужны Windows x64, .NET 10 SDK и доступ к GitHub и NuGet. Подготовка загружает закреплённые версии PCPulse.Contracts и WinDivert и проверяет SHA-256.
+Нужны Windows x64, .NET 10 SDK и доступ к GitHub и NuGet. Подготовка загружает закреплённые версии PCPulse.Contracts и WinDivert и проверяет SHA-256. Оригинальный PCPulse.Contracts 1.0.0 берётся из неизменяемого Git-коммита PCPulse `40b4655`, без зависимости от старых релизов. Дополнительная проверка подписи остаётся доступной.
 
 ```powershell
 ./scripts/restore-dependencies.ps1

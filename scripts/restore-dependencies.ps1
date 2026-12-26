@@ -41,9 +41,38 @@ try {
     }
     $contract = Join-Path $cache 'contracts/PCPulse.Contracts.1.0.0.nupkg'
     $contractHash = '340E85E56FD8090155646D4AB5567278D0D62947697D97CE992E578D8C9ABB2D'
-    if (!(Test-Path -LiteralPath $contract) -or (Get-FileHash -LiteralPath $contract -Algorithm SHA256).Hash -ne $contractHash) {
-        $file = Get-VerifiedArchive 'https://github.com/rkfsociety/PCPulse/releases/download/v0.1.2/PCPulse.Contracts.1.0.0.nupkg' 'contract.nupkg' $contractHash
-        Copy-Item -LiteralPath $file -Destination $contract -Force
+    # Оригинальный пакет из точного Git-коммита, не из удаляемого старого релиза.
+    if (Test-Path -LiteralPath $contract) {
+        $entry = Get-Item -LiteralPath $contract -Force
+        if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Некорректный путь к локальному пакету PCPulse.Contracts.'
+        }
+    }
+    if (!(Test-Path -LiteralPath $contract -PathType Leaf) -or (Get-Item -LiteralPath $contract).Length -ne 11878 -or
+        (Get-FileHash -LiteralPath $contract -Algorithm SHA256).Hash -ne $contractHash) {
+        $file = Get-VerifiedArchive 'https://raw.githubusercontent.com/rkfsociety/PCPulse/40b4655fdd4b3d38ce4d9733db23c65eaf7c46a4/contracts/packages/PCPulse.Contracts.1.0.0.nupkg' 'contract.nupkg' $contractHash
+        if ((Get-Item -LiteralPath $file).Length -ne 11878) { throw 'Неверный размер PCPulse.Contracts.' }
+        $stage = "$contract.$([Guid]::NewGuid().ToString('N')).tmp"
+        $owned = $false
+        try {
+            [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None).Dispose()
+            $owned = $true
+            [IO.File]::Copy($file, $stage, $true)
+            if ((Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ne $contractHash) {
+                throw 'Неверная контрольная сумма локального пакета PCPulse.Contracts.'
+            }
+            if ([IO.File]::Exists($contract)) {
+                [IO.File]::Replace($stage, $contract, [NullString]::Value)
+            } else {
+                [IO.File]::Move($stage, $contract)
+            }
+        } finally {
+            if ($owned -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+        }
+    }
+    if ((Get-Item -LiteralPath $contract).Length -ne 11878 -or
+        (Get-FileHash -LiteralPath $contract -Algorithm SHA256).Hash -ne $contractHash) {
+        throw 'Локальный пакет PCPulse.Contracts не прошёл проверку.'
     }
     if ($VerifyPublisherSignatures) {
         # Проверяем также уже кешированный пакет. Неподписанный NuGet не проходит строгий режим.
