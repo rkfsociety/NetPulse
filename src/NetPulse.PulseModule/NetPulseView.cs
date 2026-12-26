@@ -3,6 +3,7 @@ using PulseFeedback;
 using System.Net.NetworkInformation;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Automation;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -12,13 +13,13 @@ namespace NetPulse.PulseModule;
 
 public sealed class NetPulseView : UserControl, IAsyncDisposable
 {
-    private static readonly IBrush Surface = Brush.Parse("#0A1017");
-    private static readonly IBrush Card = Brush.Parse("#C8152533");
-    private static readonly IBrush Line = Brush.Parse("#3A354A5D");
-    private static readonly IBrush Accent = Brush.Parse("#38BDF8");
-    private static readonly IBrush Muted = Brush.Parse("#94A3B8");
-    private static readonly IBrush DownloadColor = Brush.Parse("#38BDF8");
-    private static readonly IBrush UploadColor = Brush.Parse("#2DD4BF");
+    private static readonly IBrush Surface = Brush.Parse("#0D131D");
+    private static readonly IBrush Card = Brush.Parse("#182231");
+    private static readonly IBrush Line = Brush.Parse("#28384A");
+    private static readonly IBrush Accent = Brush.Parse("#35B8EA");
+    private static readonly IBrush Muted = Brush.Parse("#9BAABD");
+    private static readonly IBrush DownloadColor = Brush.Parse("#35B8EA");
+    private static readonly IBrush UploadColor = Brush.Parse("#39D4B3");
     private static readonly IBrush Ink = Brush.Parse("#F1F5F9");
     private readonly TrafficClient _client = new();
     private readonly PassiveTrafficMonitor _monitor;
@@ -38,10 +39,10 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly TextBlock _updateStatus = Label("Проверка обновлений ещё не выполнялась.");
     private readonly TextBlock _noHistory = Label("За выбранный период данных нет.");
     private readonly TextBlock _noRules = Label("Правила приложений ещё не добавлены.");
-    private readonly TextBlock _downloadRate = new() { Text = "—", FontSize = 36, Foreground = DownloadColor, FontWeight = FontWeight.SemiBold };
-    private readonly TextBlock _uploadRate = new() { Text = "—", FontSize = 36, Foreground = UploadColor, FontWeight = FontWeight.SemiBold };
+    private readonly TextBlock _downloadRate = new() { Text = "—", FontSize = 28, TextWrapping = TextWrapping.Wrap, Foreground = DownloadColor, FontWeight = FontWeight.SemiBold };
+    private readonly TextBlock _uploadRate = new() { Text = "—", FontSize = 28, TextWrapping = TextWrapping.Wrap, Foreground = UploadColor, FontWeight = FontWeight.SemiBold };
     private readonly TextBlock _empty = new() { Text = "Запустите мониторинг, чтобы увидеть скорость выбранного адаптера.", Foreground = Muted, TextWrapping = TextWrapping.Wrap };
-    private readonly TrafficGraph _graph = new() { Height = 260 };
+    private readonly TrafficGraph _graph = new() { Height = 250 };
     private readonly ListBox _processes = new() { MaxHeight = 300 };
     private readonly TextBlock _processLabel = Label("Процессы (при фильтрации)");
     private readonly ConnectionsView _connections = new();
@@ -66,6 +67,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly Button _start = new() { Content = "Запустить мониторинг" };
     private TrafficSettings _settings;
     private TrafficSnapshot? _previous;
+    private bool _graphInterrupted;
     private CancellationTokenSource? _probeStop;
     private readonly Button _probeButton;
     private DateTimeOffset _lastSave;
@@ -151,6 +153,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
                 string selected = _adapterIds[index];
                 _monitor.SelectedId = selected;
                 _graph.Clear();
+                _graphInterrupted = true;
                 await Guard(async () =>
                 {
                     await _settingsGate.WaitAsync();
@@ -234,7 +237,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         var navigation = new WrapPanel { Orientation = Orientation.Horizontal };
         var content = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Top };
-        var pageScroll = new ScrollViewer { Content = content };
+        var pageScroll = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         var viewport = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch };
         var links = new List<Button>();
@@ -244,7 +247,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             _pageIndex = index;
             for (int i = 0; i < links.Count; i++)
             {
-                links[i].Background = i == index ? Brush.Parse("#34465F") : Brushes.Transparent;
+                links[i].Background = i == index ? Brush.Parse("#182D3C") : Brushes.Transparent;
                 links[i].Foreground = i == index ? Accent : Muted;
                 indicators[i].Background = i == index ? Accent : Brushes.Transparent;
             }
@@ -262,16 +265,17 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         for (int i = 0; i < pages.Count; i++)
         {
             int index = i;
-            var icon = i switch { 0 => "⌂", 1 => "◌", 2 => "◷", 3 => "⌁", _ => "⚙" };
-            var link = new Button { Content = $"{icon}  {pages[i].Title}", Padding = new Thickness(12, 8),
-                CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), BorderBrush = Line };
+            var link = new Button { Content = pages[i].Title, Padding = new Thickness(14, 9),
+                MinHeight = 38, FontWeight = FontWeight.Medium, CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1), BorderBrush = Line };
+            AutomationProperties.SetName(link, pages[i].Title);
             link.Click += (_, _) => SelectPage(index);
             links.Add(link);
             var indicator = new Border { Height = 2, CornerRadius = new CornerRadius(1) };
             indicators.Add(indicator);
             var item = Stack(link, indicator);
             item.Spacing = 0;
-            item.Margin = new Thickness(0, 0, 4, 4);
+            item.Margin = new Thickness(0, 0, 6, 5);
             navigation.Children.Add(item);
         }
         SelectPage(0);
@@ -301,46 +305,57 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         ActionFeedback.ApplyInteraction(_start);
         _status.Foreground = Muted;
         _status.TextWrapping = TextWrapping.Wrap;
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        header.Children.Add(Stack(new TextBlock { Text = "NetPulse", FontSize = 26, FontWeight = FontWeight.SemiBold },
-            Label("Мониторинг сетевого трафика")));
+        var heading = Stack(
+            new TextBlock { Text = "СЕТЬ", Foreground = Accent, FontSize = 11, FontWeight = FontWeight.SemiBold },
+            new TextBlock { Text = "NetPulse", FontSize = 27, FontWeight = FontWeight.SemiBold, Foreground = Ink },
+            Label("Мониторинг сетевого трафика"));
+        heading.Spacing = 3;
         var startArea = Stack(_start, _status);
-        startArea.MaxWidth = 300;
-        Grid.SetColumn(startArea, 1);
-        header.Children.Add(startArea);
-        var top = Stack(header, new Border { Background = Line, Height = 1 }, navigation, _feedback);
-        top.Spacing = 10;
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 10 };
+        startArea.Spacing = 6;
+        var header = Columns(heading, Panel(startArea));
+        var top = Stack(header, navigation, _feedback);
+        top.Spacing = 12;
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 12 };
         root.Children.Add(top);
         Grid.SetRow(viewport, 1);
         root.Children.Add(viewport);
-        Content = new Border { MaxWidth = 1100, Padding = new Thickness(16), Child = root };
+        Content = new Border { MaxWidth = 1400, Padding = new Thickness(18), Child = root };
     }
 
     private Control Overview()
     {
-        _adapterSelection.MaxWidth = 320;
         _adapterSelection.HorizontalAlignment = HorizontalAlignment.Stretch;
-        var adapter = Stack(Label("Сетевой адаптер"), _adapterSelection);
-        adapter.MaxWidth = 320;
-        adapter.HorizontalAlignment = HorizontalAlignment.Left;
+        var adapter = Panel(Field("Сетевой адаптер", _adapterSelection));
         var legend = new WrapPanel();
-        legend.Children.Add(new TextBlock { Text = "●  Входящий", Foreground = DownloadColor, Margin = new Thickness(0, 0, 18, 0) });
-        legend.Children.Add(new TextBlock { Text = "●  Исходящий", Foreground = UploadColor });
-        var title = Stack(Heading("Скорость сейчас"),
-            Columns(Stack(Label("↓  Входящий"), _downloadRate), Stack(Label("↑  Исходящий"), _uploadRate)));
-        var chart = Panel(Stack(Heading("Трафик за 60 секунд"), legend, _graph));
-        return Stack(adapter, _empty, title, new Border { Height = 1, Background = Line },
-            chart, _processLabel, _processes, _adapters);
+        legend.Children.Add(new TextBlock { Text = "●  Входящий", Foreground = DownloadColor, Margin = new Thickness(0, 0, 18, 0), FontSize = 12 });
+        legend.Children.Add(new TextBlock { Text = "●  Исходящий", Foreground = UploadColor, FontSize = 12 });
+        var title = Stack(Heading("Скорость сейчас"), Columns(
+            RateCard("↓  Приём", _downloadRate, DownloadColor),
+            RateCard("↑  Передача", _uploadRate, UploadColor)));
+        var chart = Panel(Stack(Heading("Последние 60 измеренных интервалов"), legend, _graph));
+        var overview = Stack(adapter, _empty, title, chart, _processLabel, _processes, _adapters);
+        overview.Spacing = 12;
+        return overview;
     }
 
     private static Border Panel(Control content) => new()
     {
         Background = Card, BorderBrush = Line, BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(14), Padding = new Thickness(14), Child = content
+        CornerRadius = new CornerRadius(12), Padding = new Thickness(14), Child = content
     };
 
-    private static TextBlock Label(string text) => new() { Text = text, Foreground = Muted, TextWrapping = TextWrapping.Wrap };
+    private static Border RateCard(string label, TextBlock value, IBrush color)
+    {
+        var caption = Label(label);
+        caption.Foreground = color;
+        var accent = new Border { Width = 24, Height = 3, Background = color,
+            CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left };
+        var stack = Stack(accent, caption, value);
+        stack.Spacing = 5;
+        return Panel(stack);
+    }
+
+    private static TextBlock Label(string text) => new() { Text = text, FontSize = 13, Foreground = Muted, TextWrapping = TextWrapping.Wrap };
     private static StackPanel Stack(params Control[] controls)
     {
         var panel = new StackPanel { Spacing = 8 };
@@ -349,13 +364,36 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     }
     private static (string, Control) Tab(string title, Control content) => (title, Panel(content));
     private static TextBlock Heading(string text) => new() { Text = text, FontSize = 17, FontWeight = FontWeight.SemiBold, Foreground = Ink };
-    private static StackPanel Field(string label, Control control) => Stack(Label(label), control);
+    private static StackPanel Field(string label, Control control)
+    {
+        AutomationProperties.SetName(control, label);
+        control.HorizontalAlignment = HorizontalAlignment.Stretch;
+        if (control is TextBox or ComboBox) control.MinHeight = 36;
+        return Stack(Label(label), control);
+    }
+
+    internal static bool UseCompactColumns(double width) => width > 0 && width < 560;
+
     private static Grid Columns(Control left, Control right)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*"),
+            RowDefinitions = new RowDefinitions("Auto") };
         grid.Children.Add(left);
         Grid.SetColumn(right, 2);
         grid.Children.Add(right);
+        bool compact = false;
+        grid.SizeChanged += (_, e) =>
+        {
+            bool next = UseCompactColumns(e.NewSize.Width);
+            if (next == compact) return;
+            compact = next;
+            // Keep the same controls/focus and handlers; only move the right
+            // cell below the left when the embedded host is narrow.
+            grid.ColumnDefinitions = new ColumnDefinitions(compact ? "*" : "*,12,*");
+            grid.RowDefinitions = new RowDefinitions(compact ? "Auto,10,Auto" : "Auto");
+            Grid.SetColumn(right, compact ? 0 : 2);
+            Grid.SetRow(right, compact ? 2 : 0);
+        };
         return grid;
     }
     private static WrapPanel Buttons(params Button[] buttons)
@@ -367,8 +405,9 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private Button Button(string text, Func<Task> action, bool primary = false)
     {
         var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Left,
-            Background = primary ? Accent : Brush.Parse("#34373D"), Foreground = primary ? Surface : Ink,
-            BorderBrush = Line, BorderThickness = new Thickness(1), Padding = new Thickness(14, 8), CornerRadius = new CornerRadius(8) };
+            Background = primary ? Accent : Brush.Parse("#121B27"), Foreground = primary ? Surface : Ink,
+            BorderBrush = Line, BorderThickness = new Thickness(1), Padding = new Thickness(14, 8),
+            MinHeight = 36, CornerRadius = new CornerRadius(8) };
         string busy = text switch
         {
             "Проверить обновления" => "Проверяю обновления…",
@@ -464,17 +503,29 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             try { _history.Save(); _lastSave = DateTimeOffset.UtcNow; }
             catch (IOException ex) { _status.Text = $"Ошибка сохранения истории: {ex.Message}"; }
         }
-        if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) is null) { _previous = s; return; }
-        double seconds = _previous is null ? 1 : Math.Max(0.1, (s.Time - _previous.Time).TotalSeconds);
+        if (!IsEffectivelyVisible || TopLevel.GetTopLevel(this) is null)
+        {
+            _previous = s;
+            _graphInterrupted = true;
+            return;
+        }
+        double elapsed = _previous is null ? 0 : (s.Time - _previous.Time).TotalSeconds;
+        bool sameSource = false, monotonic = true;
         _empty.IsVisible = false;
         long down = 0, up = 0;
         if (s.Counter is { } counter)
         {
             var previous = _previous?.Counter;
-            if (previous?.Id == counter.Id)
+            if (previous is not null && previous.Id == counter.Id)
             {
-                down = Math.Max(0, counter.DownloadBytes - previous.DownloadBytes);
-                up = Math.Max(0, counter.UploadBytes - previous.UploadBytes);
+                sameSource = true;
+                monotonic = TrafficGraph.CounterContinues(previous.DownloadBytes, previous.UploadBytes,
+                    counter.DownloadBytes, counter.UploadBytes);
+                if (monotonic)
+                {
+                    down = counter.DownloadBytes - previous.DownloadBytes;
+                    up = counter.UploadBytes - previous.UploadBytes;
+                }
             }
             var ids = s.Adapters.Select(a => a.Description).ToArray();
             _renderingAdapters = true;
@@ -492,7 +543,17 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             }
             finally { _renderingAdapters = false; }
         }
+        if (s.Counter is null)
+            sameSource = _client.Running && _previous is not null && _previous.Counter is null;
         var old = _previous?.Processes.ToDictionary(p => p.Pid) ?? [];
+        // A reused PID or a decreasing cumulative counter invalidates this
+        // interval; do not turn the reset into a zero data point.
+        if (s.Counter is null)
+            monotonic = s.Processes.All(p => !old.TryGetValue(p.Pid, out var previous) ||
+                (string.Equals(p.Path, previous.Path, StringComparison.OrdinalIgnoreCase) &&
+                 TrafficGraph.CounterContinues(previous.DownloadBytes, previous.UploadBytes,
+                     p.DownloadBytes, p.UploadBytes)));
+        bool measured = TrafficGraph.IsMeasuredInterval(elapsed, _graphInterrupted, sameSource, monotonic);
         var lines = new List<string>();
         foreach (var p in s.Processes.OrderByDescending(p => p.DownloadBytes + p.UploadBytes))
         {
@@ -500,11 +561,14 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             long d = Math.Max(0, p.DownloadBytes - (previous?.DownloadBytes ?? 0));
             long u = Math.Max(0, p.UploadBytes - (previous?.UploadBytes ?? 0));
             down += d; up += u;
-            lines.Add($"{Path.GetFileName(p.Path)}  [{p.Pid}]  ↓ {d / seconds / 1024:F1}  ↑ {u / seconds / 1024:F1} КиБ/с  |  {(p.DownloadBytes + p.UploadBytes) / 1024:N0} КиБ");
+            string rates = measured ? $"↓ {d / elapsed / 1024:F1}  ↑ {u / elapsed / 1024:F1} КиБ/с" : "↓ —  ↑ — КиБ/с";
+            lines.Add($"{Path.GetFileName(p.Path)}  [{p.Pid}]  {rates}  |  {(p.DownloadBytes + p.UploadBytes) / 1024:N0} КиБ");
         }
-        _downloadRate.Text = $"{down / seconds / 1024:F1} КиБ/с";
-        _uploadRate.Text = $"{up / seconds / 1024:F1} КиБ/с";
-        _graph.Add(down / seconds, up / seconds);
+        _downloadRate.Text = measured ? $"{down / elapsed / 1024:F1} КиБ/с" : "—";
+        _uploadRate.Text = measured ? $"{up / elapsed / 1024:F1} КиБ/с" : "—";
+        if (measured) _graph.Add(down / elapsed, up / elapsed);
+        else _graph.Clear();
+        _graphInterrupted = false;
         _processes.ItemsSource = lines;
         if (_pageIndex == 1) _connections.Update(s.Connections);
         _processLabel.IsVisible = s.Counter is null;

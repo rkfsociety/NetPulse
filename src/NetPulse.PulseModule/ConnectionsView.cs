@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Automation;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -15,10 +16,10 @@ namespace NetPulse.PulseModule;
 
 internal sealed class ConnectionsView : UserControl
 {
-    private static readonly IBrush Muted = Brush.Parse("#B3B8C2");
-    private static readonly IBrush Ink = Brush.Parse("#F2F3F5");
-    private static readonly IBrush Accent = Brush.Parse("#83B8FF");
-    private static readonly IBrush Line = Brush.Parse("#3B3E44");
+    private static readonly IBrush Muted = Brush.Parse("#9BAABD");
+    private static readonly IBrush Ink = Brush.Parse("#F1F5F9");
+    private static readonly IBrush Accent = Brush.Parse("#35B8EA");
+    private static readonly IBrush Line = Brush.Parse("#28384A");
     private static readonly int[] Widths = [188, 62, 70, 150, 58, 150, 58, 108];
     private static readonly string[] Titles = ["Приложение", "PID", "Протокол", "Локальный адрес", "Порт", "Удалённый адрес", "Порт", "Состояние"];
     private readonly TextBox _search = new() { PlaceholderText = "Поиск по приложению, PID, адресу или порту" };
@@ -51,6 +52,7 @@ internal sealed class ConnectionsView : UserControl
 
     public ConnectionsView()
     {
+        AutomationProperties.SetName(_search, "Поиск сетевых соединений");
         var header = Columns();
         for (int i = 0; i < Titles.Length; i++)
         {
@@ -58,9 +60,11 @@ internal sealed class ConnectionsView : UserControl
             var button = _headers[i] = new Button
             {
                 Content = Titles[i], Background = Brushes.Transparent, Foreground = Muted,
-                Padding = new Thickness(3, 6), HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(3, 8), FontWeight = FontWeight.SemiBold, FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left
             };
+            AutomationProperties.SetName(button, Titles[i]);
             button.Click += (_, _) =>
             {
                 _descending = _sort == column && !_descending;
@@ -73,7 +77,7 @@ internal sealed class ConnectionsView : UserControl
         _list.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
         {
             Setters = { new Setter(TemplatedControl.PaddingProperty, new Thickness(4, 1)),
-                new Setter(TemplatedControl.MinHeightProperty, 28d) }
+                new Setter(TemplatedControl.MinHeightProperty, 34d) }
         });
         _list.ItemsSource = _rows;
         var table = new Grid { MinWidth = Widths.Sum() + 16, RowDefinitions = new RowDefinitions("Auto,Auto,*") };
@@ -87,7 +91,7 @@ internal sealed class ConnectionsView : UserControl
         _group.Margin = new Thickness(0, 0, 16, 0);
         options.Children.Add(_group);
         options.Children.Add(_hideLocal);
-        var content = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*"), RowSpacing = 8 };
+        var content = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*"), RowSpacing = 10 };
         void AddRow(Control control, int row) { Grid.SetRow(control, row); content.Children.Add(control); }
         AddRow(new TextBlock { Text = "Сетевые соединения", FontSize = 17, FontWeight = FontWeight.SemiBold, Foreground = Ink }, 0);
         AddRow(_search, 1);
@@ -118,7 +122,7 @@ internal sealed class ConnectionsView : UserControl
     }
     private static TextBlock Cell(string value) => new()
     {
-        Text = value, Foreground = Ink, VerticalAlignment = VerticalAlignment.Center,
+        Text = value, Foreground = Ink, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
         TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(3, 0)
     };
     private static string ApplicationName(ConnectionInfo c) => c.Application ?? (c.Pid == 0 ? "Система" : $"PID {c.Pid}");
@@ -157,7 +161,7 @@ internal sealed class ConnectionsView : UserControl
         Add(grid, Cell(remote.Port == 0 ? "—" : remote.Address), 5);
         Add(grid, Cell(remote.Port == 0 ? "—" : remote.Port.ToString()), 6);
         var state = Cell(StateLabel(c.State));
-        state.Foreground = c.State == "Established" ? Brush.Parse("#2DD4BF") : Muted;
+        state.Foreground = c.State == "Established" ? Brush.Parse("#39D4B3") : Muted;
         Add(grid, state, 7);
         return new Border { MinHeight = 30, Child = grid, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) };
     }

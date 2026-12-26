@@ -28,6 +28,24 @@ if (args is ["--instance-probe", var probeKey, var hold])
 await SingleInstanceChecks.RunAsync(Check);
 await SettingsLogChecks.RunAsync(Check);
 TransportChecks.Run(Check);
+Check(NetPulseView.UseCompactColumns(420) && !NetPulseView.UseCompactColumns(560) &&
+      !NetPulseView.UseCompactColumns(1000) && !NetPulseView.UseCompactColumns(0),
+    "Адаптивная раскладка NetPulse для узкого и широкого окна");
+Check(TrafficGraph.CounterContinues(10, 20, 10, 20) &&
+      TrafficGraph.CounterContinues(10, 20, 11, 21) &&
+      !TrafficGraph.CounterContinues(10, 20, 9, 21) &&
+      !TrafficGraph.CounterContinues(10, 20, 11, 19) &&
+      !TrafficGraph.CounterContinues(-1, 20, 11, 21),
+    "Сброс счётчика NetPulse не превращается в нулевой интервал");
+Check(TrafficGraph.IsMeasuredInterval(1, false, true, true) &&
+      !TrafficGraph.IsMeasuredInterval(0, false, true, true) &&
+      !TrafficGraph.IsMeasuredInterval(-1, false, true, true) &&
+      !TrafficGraph.IsMeasuredInterval(6, false, true, true) &&
+      !TrafficGraph.IsMeasuredInterval(double.NaN, false, true, true) &&
+      !TrafficGraph.IsMeasuredInterval(1, true, true, true) &&
+      !TrafficGraph.IsMeasuredInterval(1, false, false, true) &&
+      !TrafficGraph.IsMeasuredInterval(1, false, true, false),
+    "График NetPulse не объединяет скрытые, длительные, сменившие источник или сброшенные интервалы");
 
 if (OperatingSystem.IsWindows())
 {
