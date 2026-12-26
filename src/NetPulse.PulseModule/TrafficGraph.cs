@@ -12,7 +12,7 @@ internal sealed class TrafficGraph : Control
     private static readonly Pen Grid = new(new SolidColorBrush(Color.Parse("#28384A")), 1);
     private static readonly Pen Download = new(new SolidColorBrush(Color.Parse("#35B8EA")), 2.4);
     private static readonly Pen Upload = new(new SolidColorBrush(Color.Parse("#39D4B3")), 2.4);
-    private static readonly Pen Cursor = new(new SolidColorBrush(Color.Parse("#9BAABD")), 1);
+    private static readonly Pen CursorPen = new(new SolidColorBrush(Color.Parse("#9BAABD")), 1);
     private static readonly IBrush Caption = new SolidColorBrush(Color.Parse("#9BAABD"));
     private static readonly IBrush DownloadFill = new SolidColorBrush(Color.Parse("#2935B8EA"));
     private DateTimeOffset? _hoverTime;
@@ -160,7 +160,7 @@ internal sealed class TrafficGraph : Control
             if (index >= 0)
             {
                 var point = samples[index];
-                context.DrawLine(Cursor, new Point(X(point), Top), new Point(X(point), Top + plotHeight));
+                context.DrawLine(CursorPen, new Point(X(point), Top), new Point(X(point), Top + plotHeight));
                 context.DrawEllipse(Download.Brush, null, new Point(X(point), Y(point.DownRate)), 4, 4);
                 context.DrawEllipse(Upload.Brush, null, new Point(X(point), Y(point.UpRate)), 4, 4);
             }
