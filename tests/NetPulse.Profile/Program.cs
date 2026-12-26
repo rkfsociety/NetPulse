@@ -178,6 +178,15 @@ internal static class DashboardScenario
             if (!success) throw new InvalidOperationException(name);
             Console.WriteLine("OK " + name);
         }
+        async Task SettleLayoutAsync()
+        {
+            // Размер окна сам по себе не подтверждает, что обновлённые
+            // TextBlock/SelectionBox и их шаблоны уже прошли measure/arrange.
+            await Task.Delay(150);
+            view.UpdateLayout();
+            await Dispatcher.UIThread.InvokeAsync(() => view.UpdateLayout(), DispatcherPriority.Background);
+            Check(view.IsMeasureValid && view.IsArrangeValid, "native layout settled");
+        }
         void Screenshot(string filename)
         {
             string? output = Environment.GetEnvironmentVariable("NETPULSE_DASHBOARD_OUTPUT");
@@ -223,11 +232,24 @@ internal static class DashboardScenario
                 Check(Field<TextBlock>("_downloadRate").Text != "—" && Field<TextBlock>("_windowTraffic").Text != "—", "measured rates and volume");
                 for (int attempt = 0; attempt < 20 && view.Bounds.Width < 920; attempt++) await Task.Delay(50);
                 Check(view.Bounds.Width >= 920, "wide viewport");
+                await SettleLayoutAsync();
+                var combo = Field<ComboBox>("_adapterSelection");
+                Check(combo.SelectedItem is string selected && selected == "Ethernet (стенд)" &&
+                    combo.SelectionBoxItem is string displayed && displayed == selected, "actual selection box item");
+                Check(combo.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                    label.Text == "Ethernet (стенд)" && label.IsEffectivelyVisible && label.Bounds.Width > 0 && label.Bounds.Height > 0),
+                    "selected adapter text has visible layout");
+                var totals = Field<TextBlock>("_sourceTotals");
+                Check(totals.Bounds.Height > totals.FontSize * 2 && totals.IsMeasureValid && totals.IsArrangeValid,
+                    "cumulative source text measured on multiple lines");
                 Screenshot("netpulse-dashboard-wide-synthetic.png");
                 window.Width = 680;
                 window.Height = 800;
                 for (int attempt = 0; attempt < 20 && view.Bounds.Width >= 920; attempt++) await Task.Delay(50);
                 Check(view.Bounds.Width > 0 && view.Bounds.Width < 920, "compact viewport");
+                await SettleLayoutAsync();
+                Check(combo.SelectionBoxItem is string compactDisplayed && compactDisplayed == "Ethernet (стенд)",
+                    "selected adapter retained after layout resize");
                 Screenshot("netpulse-dashboard-compact-synthetic.png");
                 // Даже ошибочно переданный признак измерения не должен рисовать
                 // скорость, если реальная временная координата выпала из окна.
