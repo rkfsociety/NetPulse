@@ -1,0 +1,40 @@
+name: NetPulse pinned installed updater integration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    if: github.repository == 'rkfsociety/NetPulse' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [LegacyUi, ModernSuccess, ModernRejectHealth]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 546d87fc6fde969635f4e3a596dcc9869e284245
+          path: fixture-a
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4d11eb6c10b66fefd0c3a9bf715e757eca2043e5
+          path: fixture-b
+          persist-credentials: false
+      - name: Validate pinned installed updater scenario
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-pinned-installed-updater.ps1 -Scenario ${{ matrix.scenario }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: netpulse-updater-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/netpulse-evidence-${{ matrix.scenario }}/installed-update.log
+          if-no-files-found: warn
