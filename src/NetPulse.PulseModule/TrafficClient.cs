@@ -11,6 +11,21 @@ internal sealed class TrafficClient : IAsyncDisposable
     private StreamWriter? _writer;
     private readonly SemaphoreSlim _writeGate = new(1);
     private CancellationTokenSource? _stop;
+    private readonly object _launchGate = new();
+    private readonly List<Task> _launches = [];
+
+    // Standalone installer admission waits for every previously queued own launch.
+    // Normal Stop/host disposal remains non-blocking and still closes only its pipe.
+    internal Task WaitForLaunchesAsync(CancellationToken cancellationToken)
+    {
+        Task[] pending;
+        lock (_launchGate)
+        {
+            _launches.RemoveAll(task => task.IsCompletedSuccessfully);
+            pending = _launches.ToArray();
+        }
+        return Task.WhenAll(pending).WaitAsync(cancellationToken);
+    }
     public event Action<TrafficSnapshot>? Snapshot;
     public bool Running => _stop is not null;
 
@@ -22,14 +37,19 @@ internal sealed class TrafficClient : IAsyncDisposable
         var pipe = _pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         Exception? launchError = null;
-        _ = Task.Run(async () =>
+        var launchTask = Task.Run(async () =>
         {
-            try { await launch(name); }
+            try { if (!stop.IsCancellationRequested) await launch(name); }
             catch (Exception ex)
             {
                 if (!stop.IsCancellationRequested) { launchError = ex; stop.Cancel(); }
             }
         });
+        lock (_launchGate)
+        {
+            _launches.RemoveAll(task => task.IsCompletedSuccessfully);
+            _launches.Add(launchTask);
+        }
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);

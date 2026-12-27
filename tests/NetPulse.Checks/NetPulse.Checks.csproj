@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/NetPulse.App/PortableUpdater.cs" Link="PortableUpdater.cs" />
+    <Compile Include="../../src/NetPulse.App/OwnedFilterLaunches.cs" Link="OwnedFilterLaunches.cs" />
+    <Compile Include="../../src/NetPulse.App/InstalledUpdate.cs" Link="InstalledUpdate.cs" />
     <ProjectReference Include="../../src/NetPulse.Core/NetPulse.Core.csproj" />
     <ProjectReference Include="../../src/NetPulse.Helper/NetPulse.Helper.csproj" />
     <ProjectReference Include="../../src/NetPulse.PulseModule/NetPulse.PulseModule.csproj" />

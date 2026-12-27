@@ -35,6 +35,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
     private readonly CheckBox _allowFiltering = new() { Content = "Понимаю, что фильтрация может нарушить работу VPN и сети" };
     private readonly TrafficHistory _history;
     private readonly Func<string, Task> _launch;
+    private readonly Func<Task>? _requireFilterStart;
     private readonly Func<TrafficSettings, Task> _save;
     private readonly Action<bool>? _autostart;
     private readonly TextBlock _status = new() { Text = "Мониторинг остановлен", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
@@ -117,17 +118,36 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
         await Task.CompletedTask;
     }
 
+    private bool _filterStarting, _installedUpdatePending;
+
+    // Called only by the standalone installed release branch on the UI thread.
+    // User must explicitly stop filtering; an update request never stops it.
+    public bool TryBeginInstalledUpdate()
+    {
+        if (_installedUpdatePending || _filterStarting || _client.Running) return false;
+        _installedUpdatePending = true;
+        return true;
+    }
+
+    public void EndInstalledUpdate() => _installedUpdatePending = false;
+    public Task WaitForFilterLaunchesAsync(CancellationToken cancellationToken) =>
+        _client.WaitForLaunchesAsync(cancellationToken);
+
     private async Task StartFilteringAsync()
     {
-        if (_allowFiltering.IsChecked != true || _client.Running) return;
+        if (_installedUpdatePending)
+            throw new InvalidOperationException("Обновление: запуск фильтрации временно недоступен.");
+        if (_allowFiltering.IsChecked != true || _client.Running || _filterStarting) return;
+        _filterStarting = true;
         bool wasMonitoring = _monitor.Running;
-        await _monitor.StopAsync();
-        _previous = null;
-        _history.ResetSession();
-        _status.Text = "Ожидание подтверждения UAC для фильтрации…";
-        ResetDashboard("Ожидание подтверждения фильтрации");
         try
         {
+            if (_requireFilterStart is not null) await _requireFilterStart();
+            await _monitor.StopAsync();
+            _previous = null;
+            _history.ResetSession();
+            _status.Text = "Ожидание подтверждения UAC для фильтрации…";
+            ResetDashboard("Ожидание подтверждения фильтрации");
             await _client.StartAsync(_settings, _launch);
             _start.Content = "Остановить мониторинг";
             _status.Text = "Фильтрация включена";
@@ -137,12 +157,17 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             if (wasMonitoring) await StartMonitoringAsync();
             throw;
         }
-        finally { _allowFiltering.IsChecked = false; }
+        finally
+        {
+            _allowFiltering.IsChecked = false;
+            _filterStarting = false;
+        }
     }
 
     public NetPulseView(TrafficSettings settings, string dataDirectory, Func<string, Task> launch,
         Func<TrafficSettings, Task> save, Action<bool>? autostart = null, Func<Task<NetPulseReleaseInfo?>>? checkUpdates = null,
-        Action<Uri>? openRelease = null, Func<Uri, Task>? installUpdate = null, Action? openLogs = null, DiagnosticLog? diagnosticLog = null)
+        Action<Uri>? openRelease = null, Func<Uri, Task>? installUpdate = null, Action? openLogs = null, DiagnosticLog? diagnosticLog = null,
+        Func<Task>? requireFilterStart = null)
     {
         Background = Surface;
         Foreground = Brush.Parse("#F1F5F9");
@@ -159,6 +184,7 @@ public sealed class NetPulseView : UserControl, IAsyncDisposable
             if (!_diagnosticDetails.IsEnabled) _diagnosticDetails.IsChecked = false;
         };
         _launch = launch;
+        _requireFilterStart = requireFilterStart;
         _save = save;
         _autostart = autostart;
         _updates.IsChecked = settings.CheckForUpdates;

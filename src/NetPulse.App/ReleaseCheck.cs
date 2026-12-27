@@ -36,7 +36,8 @@ internal static partial class ReleaseCheck
         return NetPulseReleaseInfo.ParseLatest(json.RootElement, current);
     }
 
-    public static async Task InstallAsync(Uri release, IProgress<(long Bytes, long? Total)>? progress = null)
+    public static async Task InstallAsync(Uri release, IProgress<(long Bytes, long? Total)>? progress = null,
+        Func<Task>? beforeInstalled = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         var ct = timeout.Token;
@@ -45,6 +46,8 @@ internal static partial class ReleaseCheck
             throw new InvalidDataException("Некорректный адрес релиза.");
         if (PulseInstallation.InstalledUpdate.IsInstalled("038D459A-5E74-4935-938F-7C0651C78D45"))
         {
+            if (beforeInstalled is null) throw new InvalidOperationException("Не подтверждена остановка собственного помощника для установки.");
+            await beforeInstalled();
             await PulseInstallation.InstalledUpdate.StartAsync("NetPulse", "038D459A-5E74-4935-938F-7C0651C78D45",
                 "NetPulse-Setup-x64.exe", "NetPulse.App.exe", Version.Parse(tag[1..]), progress);
             return;

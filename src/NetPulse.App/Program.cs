@@ -9,6 +9,10 @@ internal static class Program
     public static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindows()) return 0;
+        bool installedAck = args.Contains("--installed-update-ack", StringComparer.OrdinalIgnoreCase);
+        if (installedAck && (args.Contains("--update-ack", StringComparer.OrdinalIgnoreCase) ||
+            args.Contains("--startup-smoke-test", StringComparer.OrdinalIgnoreCase) ||
+            args.Contains("--autostart", StringComparer.OrdinalIgnoreCase))) return 1;
         SingleInstanceLease? lease;
         try { lease = SingleInstanceLease.TryAcquire(SingleInstanceLease.AppKey); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException or WaitHandleCannotBeOpenedException)
@@ -18,7 +22,7 @@ internal static class Program
         }
         using var instance = lease;
         if (instance is null)
-            return args.Contains("--update-ack", StringComparer.OrdinalIgnoreCase) ||
+            return installedAck || args.Contains("--update-ack", StringComparer.OrdinalIgnoreCase) ||
                    args.Contains("--startup-smoke-test", StringComparer.OrdinalIgnoreCase) ? 1 : 0;
         if (args.Contains("--startup-smoke-test", StringComparer.OrdinalIgnoreCase))
         {

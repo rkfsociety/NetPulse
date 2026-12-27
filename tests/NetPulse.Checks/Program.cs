@@ -25,7 +25,19 @@ if (args is ["--instance-probe", var probeKey, var hold])
     return;
 }
 
+if (args is ["--owned-filter-probe", var filterProbe])
+{
+    // Test-only process: no network, UAC, driver or real filter lease.
+    if (filterProbe == "nonzero") { Environment.ExitCode = 7; return; }
+    if (filterProbe != "hold") throw new ArgumentException("Некорректный тестовый режим.");
+    Console.WriteLine("ready");
+    await Console.In.ReadLineAsync();
+    return;
+}
+
 await SingleInstanceChecks.RunAsync(Check);
+await OwnedFilterChecks.RunAsync(Check);
+await InstalledUpdateChecks.RunAsync(Check);
 await SettingsLogChecks.RunAsync(Check);
 TransportChecks.Run(Check);
 Check(NetPulseView.UseCompactColumns(420) && !NetPulseView.UseCompactColumns(560) &&
