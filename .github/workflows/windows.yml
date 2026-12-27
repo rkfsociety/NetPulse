@@ -26,6 +26,14 @@ jobs:
         run: |
           [xml]$props = Get-Content Directory.Build.props -Raw
           ./scripts/validate-release-notes.ps1 -Product NetPulse -Version $props.Project.PropertyGroup.Version -SelfTest
+      - name: Parse pinned integration harness without running it
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'scripts/test-pinned-installed-updater.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw ($errors | Out-String) }
       - name: Verify Windows PowerShell updater compatibility
         shell: powershell
         run: ./scripts/test-installed-updater-compat.ps1

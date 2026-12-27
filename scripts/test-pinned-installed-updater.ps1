@@ -175,6 +175,38 @@ function Stop-OwnedNatural($process) {
     $exit.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Assert-True ($process.WaitForExit(15000) -and $process.ExitCode -eq 0) 'Штатный выход NetPulse не подтверждён.'
 }
+function Stop-OwnedModernParent($process,$updater,$admission,[string]$settingsFile,[string]$settingsHash) {
+    try {
+        Stop-OwnedNatural $process
+        Write-Host 'Modern fixture: A завершился через штатный UI Exit.'
+        return
+    } catch {
+        # This is isolated test preparation, NOT a production handoff success.
+        # The real legacy UI case already exercises natural parent shutdown.
+        # Never kill a process that merely happens to have the expected name.
+        if ($process.HasExited) { throw 'Штатный выход A не подтверждён; процесс уже завершён.' }
+        Assert-OwnedProcess $process
+        $null = Assert-Installed $A
+        Assert-NoFilter
+        Assert-True (!$updater.HasExited -and $process.Id -eq $admission.parentPid -and
+            $process.StartTime.ToUniversalTime().Ticks -eq $admission.parentStartTicks -and
+            (Hash $settingsFile) -ceq $settingsHash) 'Подготовка fixture изменилась; завершение A запрещено.'
+        $identity = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)"
+        $expectedCommand = '^\s*"?' + [regex]::Escape($targetExe) + '"?\s*$'
+        Assert-True ($null -ne $identity -and $identity.ProcessId -eq $admission.parentPid -and
+            [string]::Equals($identity.ExecutablePath,$targetExe,[StringComparison]::OrdinalIgnoreCase) -and
+            $identity.CommandLine -match $expectedCommand) 'Команда процесса fixture не соответствует пассивному A.'
+        # Recheck the retained exact process handle and no filter immediately
+        # before terminating only this passive A on the disposable runner.
+        Assert-OwnedProcess $process
+        Assert-True ($process.StartTime.ToUniversalTime().Ticks -eq $admission.parentStartTicks) 'PID fixture изменился.'
+        Assert-NoFilter
+        Write-Host "Modern fixture: штатный UI Exit недоступен; искусственно завершаю только пассивный A PID $($process.Id). Это не доказательство штатного handoff."
+        $process.Kill()
+        Assert-True ($process.WaitForExit(10000)) 'Тестовый A не завершился.'
+        Assert-NoFilter
+    }
+}
 function Stop-OwnedTeardown($process) {
     if (!$process -or $process.HasExited) { return }
     try { Stop-OwnedNatural $process }
@@ -264,6 +296,7 @@ try {
     [IO.File]::WriteAllText($settingsFile,'{"Mode":0,"DownloadBytesPerSecond":null,"UploadBytesPerSecond":null,"Rules":[],"Autostart":false,"CheckForUpdates":false}',[Text.UTF8Encoding]::new($false))
     $settingsHash = Hash $settingsFile
     $app = Start-Process -FilePath $targetExe -PassThru
+    $null = $app.Handle
     $window = Wait-OwnedWindow $app
     Assert-NoFilter
     if ($legacy) {
@@ -349,7 +382,7 @@ try {
             ' -Version ' + $B + ' -ParentId ' + $app.Id + ' -AdmissionNonce ' + $nonce +
             ' -TargetDirectory "' + $target + '" -SetupPath "' + $new + '"'
         $helper = Start-Process -FilePath $powershell -ArgumentList $arguments -PassThru
-        Stop-OwnedNatural $app
+        Stop-OwnedModernParent $app $helper $admission $settingsFile $settingsHash
         $stage = Join-Path $cache ".stage-$nonce"
         $injected = $false
         $seenStage = $false

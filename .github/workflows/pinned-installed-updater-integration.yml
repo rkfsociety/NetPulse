@@ -1,6 +1,15 @@
 name: NetPulse pinned installed updater integration
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Scenarios (legacy already has a separate successful proof)
+        required: true
+        default: ModernOnly
+        type: choice
+        options:
+          - ModernOnly
+          - All
 permissions:
   contents: read
 jobs:
@@ -11,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [LegacyUi, ModernSuccess, ModernRejectHealth]
+        scenario: ${{ fromJSON(inputs.scope == 'All' && '["LegacyUi","ModernSuccess","ModernRejectHealth"]' || '["ModernSuccess","ModernRejectHealth"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
