@@ -24,6 +24,15 @@ internal static class Program
         if (instance is null)
             return installedAck || args.Contains("--update-ack", StringComparer.OrdinalIgnoreCase) ||
                    args.Contains("--startup-smoke-test", StringComparer.OrdinalIgnoreCase) ? 1 : 0;
+        if (args.Contains("--seed-installed-cache", StringComparer.OrdinalIgnoreCase))
+        {
+            if (args.Length != 2 || !string.Equals(args[0], "--seed-installed-cache", StringComparison.OrdinalIgnoreCase))
+                return 1;
+            // Inno supplies its exact source, not a trusted hash. The helper
+            // independently verifies the official release before any cache write.
+            PulseInstallation.InstalledUpdate.SeedCurrent(args[1]);
+            return 0;
+        }
         if (args.Contains("--startup-smoke-test", StringComparer.OrdinalIgnoreCase))
         {
             Build().SetupWithoutStarting();

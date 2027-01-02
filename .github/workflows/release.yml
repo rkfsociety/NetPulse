@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths: [Directory.Build.props]
   workflow_dispatch:
+concurrency:
+  group: netpulse-release
+  cancel-in-progress: false
 permissions:
   contents: write
   actions: read
@@ -66,6 +69,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/wait-ci.ps1 -Workflows windows.yml
+      - name: Prepare verified rollback archive
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [xml]$props = Get-Content Directory.Build.props -Raw
+          ./scripts/prepare-rollback-archive.ps1 -Version $props.Project.PropertyGroup.Version
       - name: Publish versioned release
         shell: pwsh
         env:
@@ -73,7 +84,10 @@ jobs:
         run: |
           [xml]$props = Get-Content Directory.Build.props -Raw
           $version = $props.Project.PropertyGroup.Version
-          gh release create "v$version" dist/* --target $env:GITHUB_SHA --title "NetPulse $version" --notes-file "release-notes/$version.md" --repo $env:GITHUB_REPOSITORY --latest
+          gh release create "v$version" dist/* --target $env:GITHUB_SHA --title "NetPulse $version" --notes-file "release-notes/$version.md" --repo $env:GITHUB_REPOSITORY --draft
+          if ($LASTEXITCODE -ne 0) { throw 'Создание черновика релиза не удалось.' }
+          ./scripts/prepare-rollback-archive.ps1 -Version $version -VerifyDraft
+          gh release edit "v$version" --repo $env:GITHUB_REPOSITORY --draft=false --latest
           if ($LASTEXITCODE -ne 0) { throw 'Публикация релиза не удалась.' }
           $json = gh release view "v$version" --repo $env:GITHUB_REPOSITORY --json tagName,body,isDraft,isPrerelease
           if ($LASTEXITCODE -ne 0) { throw 'Не удалось проверить опубликованное описание выпуска.' }
@@ -83,3 +97,18 @@ jobs:
               ([string]$published.body).Replace("`r`n", "`n").TrimEnd() -cne $expected) {
             throw 'Опубликованное описание выпуска не совпадает с файлом в коммите.'
           }
+          ./scripts/prepare-rollback-archive.ps1 -Version $version -VerifyPublished
+  verify-published-seed:
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test real clean install seed and archived bytes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-published-seed.ps1

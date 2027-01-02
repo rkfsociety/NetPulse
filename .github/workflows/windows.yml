@@ -34,6 +34,9 @@ jobs:
           $null = [System.Management.Automation.Language.Parser]::ParseFile(
             (Join-Path $PWD 'scripts/test-pinned-installed-updater.ps1'), [ref]$tokens, [ref]$errors)
           if ($errors.Count -ne 0) { throw ($errors | Out-String) }
+      - name: Check archive publisher metadata contracts
+        shell: pwsh
+        run: ./scripts/prepare-rollback-archive.ps1 -SelfTest
       - name: Verify Windows PowerShell updater compatibility
         shell: powershell
         run: ./scripts/test-installed-updater-compat.ps1

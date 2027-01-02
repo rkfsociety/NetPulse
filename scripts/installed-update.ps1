@@ -1,12 +1,13 @@
 ﻿param([string]$Product, [string]$AppId, [string]$SetupName, [string]$Executable,
-      [string]$Version, [int]$ParentId, [string]$AdmissionNonce, [string]$TargetDirectory, [string]$SetupPath)
+      [string]$Version, [int]$ParentId, [string]$AdmissionNonce, [string]$TargetDirectory, [string]$SetupPath, [switch]$SeedCurrent)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # Этот миграционный этап относится только к установленному NetPulse.
 if ($Product -cne 'NetPulse' -or $AppId -cne '038D459A-5E74-4935-938F-7C0651C78D45' -or
     $SetupName -cne 'NetPulse-Setup-x64.exe' -or $Executable -cne 'NetPulse.App.exe' -or
     $Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
-    $AdmissionNonce -cnotmatch '^[a-f0-9]{32}$' -or $ParentId -le 0) { throw 'Некорректные параметры.' }
+    (!$SeedCurrent -and ($AdmissionNonce -cnotmatch '^[a-f0-9]{32}$' -or $ParentId -le 0)) -or
+    ($SeedCurrent -and ($ParentId -ne 0 -or ![string]::IsNullOrEmpty($AdmissionNonce)))) { throw 'Некорректные параметры.' }
 $target = [IO.Path]::GetFullPath($TargetDirectory).TrimEnd('\')
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{$AppId}_is1"
 $work = Join-Path ([IO.Path]::GetTempPath()) ($Product + '-setup-' + [Guid]::NewGuid().ToString('N'))
@@ -285,10 +286,82 @@ function Save-BoundedDownload([string]$url, [string]$destination, [long]$expecte
         } finally { $response.Dispose() }
     } finally { $timeout.Dispose(); $client.Dispose() }
 }
-function Save-VerifiedSetup([string]$releaseVersion, [string]$destination, [string]$source) {
+function Get-ArchiveAsset($release, [string]$tag, [string]$name, [long]$limit) {
+    $assets = @($release.assets | Where-Object name -CEQ $name)
+    $url = "https://github.com/rkfsociety/$Product/releases/download/$tag/$name"
+    if ($assets.Count -ne 1 -or $assets[0].name -isnot [string] -or
+        $assets[0].browser_download_url -isnot [string] -or $assets[0].browser_download_url -cne $url -or
+        $assets[0].state -cne 'uploaded' -or
+        ($assets[0].size -isnot [int] -and $assets[0].size -isnot [long]) -or
+        [long]$assets[0].size -lt 1 -or [long]$assets[0].size -gt $limit -or
+        $assets[0].digest -isnot [string] -or $assets[0].digest -cnotmatch '^sha256:[a-f0-9]{64}$') {
+        throw 'Архивный актив релиза не подтверждён.'
+    }
+    return $assets[0]
+}
+function Save-VerifiedArchivedSetup([string]$releaseVersion, [string]$archiveVersion, [string]$destination) {
+    if (!(Test-StrictVersion $releaseVersion) -or !(Test-StrictVersion $archiveVersion) -or
+        [version]$archiveVersion -le [version]$releaseVersion) { throw 'Некорректная версия архива.' }
+    $tag = "v$archiveVersion"
+    $headers = @{ 'User-Agent' = 'PulseFam-InstalledUpdater'; Accept = 'application/vnd.github+json' }
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/rkfsociety/$Product/releases/tags/$tag" -Headers $headers -TimeoutSec 60
+    if ($release.tag_name -isnot [string] -or $release.tag_name -cne $tag -or
+        $release.draft -isnot [bool] -or $release.prerelease -isnot [bool] -or
+        $release.draft -or $release.prerelease) { throw 'Некорректный архивный релиз.' }
+    $assetName = "$Product-Setup-x64-rollback-$releaseVersion.exe"
+    $manifestName = "$Product-rollback-$releaseVersion.json"
+    $asset = Get-ArchiveAsset $release $tag $assetName $MaxSetupBytes
+    $manifest = Get-ArchiveAsset $release $tag $manifestName 8192
+    $metadataPath = Join-Path ([IO.Path]::GetDirectoryName($destination)) ('.archive-manifest-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        Save-BoundedDownload $manifest.browser_download_url $metadataPath ([long]$manifest.size)
+        if ((Get-Sha256 $metadataPath).ToLowerInvariant() -cne $manifest.digest.Substring(7)) {
+            throw 'SHA-256 архивного манифеста не совпала.'
+        }
+        $record = Read-BoundedJson $metadataPath
+        $fields = @('schema','product','appId','version','sourceTag','sourceCommit','setupName','archiveAssetName','byteSize','sha256')
+        if (@($record.PSObject.Properties).Count -ne $fields.Count -or
+            @($record.PSObject.Properties.Name | Where-Object { $_ -cnotin $fields }).Count -ne 0 -or
+            @('product','appId','version','sourceTag','sourceCommit','setupName','archiveAssetName','sha256' |
+                Where-Object { $record.PSObject.Properties[$_].Value -isnot [string] }).Count -ne 0 -or
+            ($record.schema -isnot [int] -and $record.schema -isnot [long]) -or $record.schema -ne 1 -or
+            $record.product -cne $Product -or $record.appId -cne $AppId -or
+            $record.version -cne $releaseVersion -or $record.sourceTag -cne "v$releaseVersion" -or
+            $record.sourceCommit -cnotmatch '^[a-f0-9]{40}$' -or $record.setupName -cne $SetupName -or
+            $record.archiveAssetName -cne $assetName -or
+            ($record.byteSize -isnot [int] -and $record.byteSize -isnot [long]) -or
+            [long]$record.byteSize -ne [long]$asset.size -or
+            $record.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $record.sha256 -cne $asset.digest.Substring(7)) {
+            throw 'Архивный манифест не соответствует точной предыдущей версии.'
+        }
+        # Historical git tags stay even when release records are pruned.
+        $reference = Invoke-RestMethod -Uri "https://api.github.com/repos/rkfsociety/$Product/git/ref/tags/v$releaseVersion" -Headers $headers -TimeoutSec 60
+        if ($reference.ref -cne "refs/tags/v$releaseVersion" -or $reference.object.type -cne 'commit' -or
+            $reference.object.sha -cne $record.sourceCommit) { throw 'Исходный тег архивной версии изменён.' }
+        $receipt = New-SetupReceipt $releaseVersion ([long]$asset.size) $record.sha256 'github-api'
+        Save-BoundedDownload $asset.browser_download_url $destination ([long]$receipt.byteSize)
+        Assert-SetupBytes $destination $receipt
+        Write-UpdateLog "Предыдущий установщик проверен из архива официального релиза $tag."
+        return $receipt
+    } finally {
+        if ([IO.File]::Exists($metadataPath)) { Assert-RegularPath $metadataPath $false; [IO.File]::Delete($metadataPath) }
+    }
+}
+function Save-VerifiedSetup([string]$releaseVersion, [string]$destination, [string]$source, [string]$archiveVersion) {
     if (!(Test-StrictVersion $releaseVersion)) { throw 'Некорректный тег установщика.' }
     $headers = @{ 'User-Agent' = 'PulseFam-InstalledUpdater'; Accept = 'application/vnd.github+json' }
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/rkfsociety/$Product/releases/tags/v$releaseVersion" -Headers $headers -TimeoutSec 60
+    try {
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/rkfsociety/$Product/releases/tags/v$releaseVersion" -Headers $headers -TimeoutSec 60
+    } catch {
+        # Only an exact historical release HTTP 404 can select the archive.
+        # Network failures, rate limits and invalid existing release metadata do not.
+        if ($archiveVersion -and !$source -and (Test-StrictVersion $archiveVersion) -and
+            [version]$archiveVersion -gt [version]$releaseVersion -and
+            $null -ne $_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {
+            return Save-VerifiedArchivedSetup $releaseVersion $archiveVersion $destination
+        }
+        throw
+    }
     $asset = @($release.assets | Where-Object name -CEQ $SetupName)
     $url = "https://github.com/rkfsociety/$Product/releases/download/v$releaseVersion/$SetupName"
     if ($release.tag_name -isnot [string] -or $release.tag_name -cne "v$releaseVersion" -or
@@ -676,6 +749,72 @@ function Remove-OwnedFiles([string]$directory, [string[]]$names) {
     foreach ($entry in $entries) { [IO.File]::Delete($entry) }
     [IO.Directory]::Delete($directory, $false)
 }
+function Test-SeedAdmission([string]$updates) {
+    Assert-InstalledVersion $Version
+    $cache = Join-Path $updates 'rollback-v1'
+    if (![IO.Directory]::Exists($updates)) {
+        if ([IO.File]::Exists($updates)) { throw 'Некорректный каталог обновлений.' }
+        return $cache
+    }
+    Open-SafeDirectory $updates $false | Out-Null
+    if ([IO.File]::Exists((Join-Path $updates 'installed-admission-v1.json')) -or
+        [IO.Directory]::Exists((Join-Path $updates 'installed-admission-v1.json')) -or
+        @([IO.Directory]::EnumerateFileSystemEntries($updates, '.admission-*.tmp')).Count -ne 0) {
+        throw 'Транзакция обновления не разрешена; seed пропущен.'
+    }
+    if (![IO.Directory]::Exists($cache)) {
+        if ([IO.File]::Exists($cache)) { throw 'Некорректный каталог кэша.' }
+        return $cache
+    }
+    Assert-CacheReady $cache $Version
+    # Never seed into unknown/incomplete inventory. Existing matching pair is immutable.
+    $inventory = @(Get-VerifiedCacheInventory $cache)
+    if (@($inventory | Where-Object { [version]$_.version -gt [version]$Version }).Count -ne 0) {
+        throw 'В кэше найдена более новая версия.'
+    }
+    return $cache
+}
+function Invoke-SeedCurrent {
+    $updates = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'NetPulse\Updates'
+    $seedRoot = Join-Path $updates ('.seed-' + [Guid]::NewGuid().ToString('N'))
+    $pair = Join-Path $seedRoot 'pair'
+    $stagedSetup = Join-Path $seedRoot 'setup.exe'
+    $mutex = $null
+    $locked = $false
+    try {
+        $cache = Test-SeedAdmission $updates
+        $existing = Join-Path $cache $Version
+        if ([IO.Directory]::Exists($existing)) {
+            Read-ExactCachePair $existing $Version | Out-Null
+            return
+        }
+        if (!(Test-AbsoluteWindowsPath $SetupPath)) { throw 'Не указан исходный установщик.' }
+        Open-SafeDirectory $seedRoot $true | Out-Null
+        # The source is not trusted merely because Inno passed it. The exact
+        # published installer metadata must be available and the bytes match.
+        $receipt = Save-VerifiedSetup $Version $stagedSetup $SetupPath
+        Write-CachePair $pair $stagedSetup $receipt
+        $mutex = [Threading.Mutex]::new($false, "Local\PulseFam-Inno-$Product")
+        try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
+        if (!$locked) { throw 'Обновление уже выполняется.' }
+        $cache = Test-SeedAdmission $updates
+        Open-SafeDirectory $cache $true | Out-Null
+        Publish-CachePair $cache $pair $receipt
+        Write-UpdateLog "Текущий установщик $Version сохранён в проверенный кэш."
+    } catch { Write-UpdateLog "Кэш первого запуска не подготовлен: $($_.Exception.Message)" }
+    finally {
+        if ($locked) { $mutex.ReleaseMutex() }
+        if ($null -ne $mutex) { $mutex.Dispose() }
+        try {
+            if ([IO.Directory]::Exists($pair)) { Remove-OwnPair $pair }
+            Remove-OwnedFiles $seedRoot @('setup.exe')
+        } catch { Write-UpdateLog "Временные seed-данные сохранены: $($_.Exception.Message)" }
+    }
+}
+if ($SeedCurrent) {
+    Invoke-SeedCurrent
+    exit 0
+}
 $started = $false
 $child = $null
 $setupRunning = $false
@@ -721,8 +860,8 @@ try {
     $oldReceipt = Copy-CachedSetup $cacheRoot $previous $oldSetup
     if ($null -eq $oldReceipt) {
         # Миграционный fallback только к точному старому официальному релизу.
-        $oldReceipt = Save-VerifiedSetup $previous $oldSetup
-        Write-UpdateLog "Предыдущий установщик получен из официального релиза и проверен."
+        $oldReceipt = Save-VerifiedSetup $previous $oldSetup $null $Version
+        Write-UpdateLog "Предыдущий установщик получен из подтверждённого официального источника."
     } else { Write-UpdateLog "Предыдущий установщик проверен из локального кэша." }
     $newReceipt = Save-VerifiedSetup $Version $newSetup $SetupPath
     Set-UpdatePhase 'verify'

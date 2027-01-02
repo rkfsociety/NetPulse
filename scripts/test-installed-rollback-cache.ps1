@@ -3,6 +3,7 @@
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Проверка разрешена только в изолированном Windows runner GitHub Actions.'
 }
+class ArchiveFixtureWebResponse : System.Net.WebResponse { [int]$StatusCode }
 $Product = 'NetPulse'
 $AppId = '038D459A-5E74-4935-938F-7C0651C78D45'
 $SetupName = 'NetPulse-Setup-x64.exe'
@@ -14,7 +15,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$to
 if ($errors.Count) { throw ($errors | Out-String) }
 foreach ($name in @('Write-UpdateLog','Write-FailureMarker','Clear-FailureMarker','Get-Sha256','Test-StrictVersion','Assert-RegularPath','Open-SafeDirectory','Read-BoundedJson','Write-AtomicJson',
     'New-SetupReceipt','Assert-SetupReceipt','Assert-SetupBytes','Copy-SetupBytes','Read-CachePair','Copy-CachedSetup',
-    'Write-CachePair','Assert-CacheDestination','Publish-CachePair','Save-VerifiedSetup','Read-ExactCachePair','Get-VerifiedCacheInventory',
+    'Write-CachePair','Assert-CacheDestination','Publish-CachePair','Save-VerifiedSetup','Get-ArchiveAsset','Save-VerifiedArchivedSetup','Read-ExactCachePair','Get-VerifiedCacheInventory',
     'Assert-CacheReady','Assert-SameCacheReceipt','Assert-RetainedCachePairs','Retire-ConfirmedCachePairs','Set-TransactionPhase',
     'Test-AbsoluteWindowsPath','Assert-AdmissionMarker','Remove-VerifiedAdmissionMarker','Test-HealthReceipt','Publish-NewCacheAfterHealth','Remove-OwnPair','Remove-ResolvedStage','Assert-CommittedStageJournal','Complete-CommittedStage')) {
     $function = @($ast.FindAll({ param($node)
@@ -69,6 +70,89 @@ try {
     $copiedReceipt = Copy-CachedSetup $cache '0.2.22' $copy
     Assert-True ($null -ne $copiedReceipt -and (Get-Sha256 $copy) -eq (Get-Sha256 $old)) 'Не удалось прочитать точную пару.'
     [IO.File]::Delete($copy)
+
+    # The archive is a versioned asset set on the exact new release, not a
+    # fallback for a bad response or unavailable provider. Synthetic bytes only.
+    & {
+        $manifestFixture = Join-Path $fixture 'archive-manifest-source.json'
+        $manifestName = 'NetPulse-rollback-0.2.22.json'
+        $assetName = 'NetPulse-Setup-x64-rollback-0.2.22.exe'
+        $sourceCommit = 'b' * 40
+        $expectedHash = (Get-Sha256 $old).ToLowerInvariant()
+        $record = [ordered]@{
+            schema=1; product=$Product; appId=$AppId; version='0.2.22'
+            sourceTag='v0.2.22'; sourceCommit=$sourceCommit; setupName=$SetupName
+            archiveAssetName=$assetName; byteSize=64; sha256=$expectedHash
+        }
+        Write-AtomicJson $manifestFixture $record
+        $script:archiveFixtureBadTag = $false
+        $script:archiveFixtureBadDigest = $false
+        $script:archiveFixtureStatus = 503
+        $script:archiveFixtureCalls = 0
+        function Invoke-RestMethod {
+            param([string]$Uri,$Headers,[int]$TimeoutSec)
+            if ($Uri -ceq 'https://api.github.com/repos/rkfsociety/NetPulse/git/ref/tags/v0.2.22') {
+                return [pscustomobject]@{ ref='refs/tags/v0.2.22'; object=[pscustomobject]@{
+                    type='commit'; sha= $(if ($script:archiveFixtureBadTag) { 'c' * 40 } else { $sourceCommit })} }
+            }
+            if ($Uri -ceq 'https://api.github.com/repos/rkfsociety/NetPulse/releases/tags/v0.2.22') {
+                if ($script:archiveFixtureStatus -eq 200) {
+                    return [pscustomobject]@{tag_name='wrong';draft=$false;prerelease=$false;assets=@()}
+                }
+                $response=[ArchiveFixtureWebResponse]::new()
+                $response.StatusCode=$script:archiveFixtureStatus
+                throw [Net.WebException]::new('Synthetic HTTP error',$null,[Net.WebExceptionStatus]::ProtocolError,$response)
+            }
+            if ($Uri -cne 'https://api.github.com/repos/rkfsociety/NetPulse/releases/tags/v0.2.23') {
+                throw 'Неожиданный синтетический URL.'
+            }
+            $script:archiveFixtureCalls++
+            $root = 'https://github.com/rkfsociety/NetPulse/releases/download/v0.2.23/'
+            return [pscustomobject]@{
+                tag_name='v0.2.23'; draft=$false; prerelease=$false
+                assets=@(
+                    [pscustomobject]@{name=$assetName; state='uploaded'; size=64; browser_download_url=$root+$assetName;
+                        digest=('sha256:' + $(if ($script:archiveFixtureBadDigest) { 'a' * 64 } else { $expectedHash }))},
+                    [pscustomobject]@{name=$manifestName; state='uploaded'; size=[IO.FileInfo]::new($manifestFixture).Length;
+                        browser_download_url=$root+$manifestName; digest=('sha256:' + (Get-Sha256 $manifestFixture).ToLowerInvariant())}
+                )
+            }
+        }
+        function Save-BoundedDownload([string]$url,[string]$destination,[long]$expectedSize) {
+            $source = if ($url.EndsWith('/'+$manifestName,[StringComparison]::Ordinal)) { $manifestFixture }
+                elseif ($url.EndsWith('/'+$assetName,[StringComparison]::Ordinal)) { $old }
+                else { throw 'Неожиданный синтетический URL.' }
+            Assert-True ([IO.FileInfo]::new($source).Length -eq $expectedSize) 'Размер fixture изменён.'
+            [IO.File]::Copy($source,$destination,$false)
+        }
+        $archived = Join-Path $fixture 'verified-archive.exe'
+        $receipt = Save-VerifiedArchivedSetup '0.2.22' '0.2.23' $archived
+        Assert-True ($receipt.sourceTag -ceq 'v0.2.22' -and $receipt.assetName -ceq $SetupName -and
+            $receipt.sha256 -ceq $expectedHash -and (Get-Sha256 $archived) -ieq $expectedHash) 'Архив не воспроизвёл старую пару.'
+        $script:archiveFixtureCalls=0
+        Assert-Rejected { Save-VerifiedSetup '0.2.22' (Join-Path $fixture 'non404.exe') $null '0.2.23' } 'Не-404 ошибка вызвала archive fallback.'
+        Assert-True ($script:archiveFixtureCalls -eq 0) 'Не-404 отказ привёл к запросу архива.'
+        $script:archiveFixtureStatus=200
+        Assert-Rejected { Save-VerifiedSetup '0.2.22' (Join-Path $fixture 'invalid-release.exe') $null '0.2.23' } 'Некорректный прежний релиз заменён архивом.'
+        Assert-True ($script:archiveFixtureCalls -eq 0) 'Подменённый прежний релиз привёл к запросу архива.'
+        $script:archiveFixtureStatus=404
+        $fallback=Join-Path $fixture 'fallback-404.exe'
+        $fallbackReceipt=Save-VerifiedSetup '0.2.22' $fallback $null '0.2.23'
+        Assert-True ($script:archiveFixtureCalls -eq 1 -and $fallbackReceipt.sha256 -ceq $expectedHash -and
+            (Get-Sha256 $fallback) -ieq $expectedHash) 'Точный HTTP 404 не восстановил подтверждённый архив.'
+        [IO.File]::Delete($fallback)
+        $script:archiveFixtureBadTag = $true
+        Assert-Rejected { Save-VerifiedArchivedSetup '0.2.22' '0.2.23' (Join-Path $fixture 'bad-tag.exe') } 'Подменён исходный тег.'
+        $script:archiveFixtureBadTag = $false
+        $script:archiveFixtureBadDigest = $true
+        Assert-Rejected { Save-VerifiedArchivedSetup '0.2.22' '0.2.23' (Join-Path $fixture 'bad-digest.exe') } 'Подменён SHA архивного установщика.'
+        $script:archiveFixtureBadDigest = $false
+        $record.appId = 'wrong'
+        Write-AtomicJson $manifestFixture $record
+        Assert-Rejected { Save-VerifiedArchivedSetup '0.2.22' '0.2.23' (Join-Path $fixture 'bad-identity.exe') } 'Подменён AppID архива.'
+        [IO.File]::Delete($manifestFixture)
+        [IO.File]::Delete($archived)
+    }
 
     # Несовпадающие поля, битый receipt и содержимое не дают локального rollback.
     $receiptPath = Join-Path $oldPair 'receipt.json'

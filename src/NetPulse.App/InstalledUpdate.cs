@@ -471,6 +471,60 @@ public static class InstalledUpdate
             throw new InvalidDataException("Контрольная сумма SHA-256 не совпала.");
     }
 
+    internal static void SeedCurrent(string source)
+    {
+        if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(source)) return;
+        string? work = null;
+        string? script = null;
+        try
+        {
+            if (!IsInstalled(InstalledAppId) || !OrdinaryInstalledAdmissionAvailable() ||
+                Environment.ProcessPath is not { } executable ||
+                !string.Equals(Path.GetFileName(executable), InstalledExecutable, StringComparison.OrdinalIgnoreCase))
+                return;
+            var actual = FileVersionInfo.GetVersionInfo(executable);
+            string version = new Version(actual.FileMajorPart, actual.FileMinorPart, actual.FileBuildPart).ToString(3);
+            if (!InstalledVersionMatches(version)) return;
+            work = Directory.CreateTempSubdirectory("NetPulse-seed-").FullName;
+            script = Path.Combine(work, "installed-update.ps1");
+            using var stream = typeof(InstalledUpdate).Assembly.GetManifestResourceStream("Pulse.InstalledUpdate.ps1")
+                ?? throw new IOException("Помощник обновления отсутствует.");
+            using var reader = new StreamReader(stream);
+            File.WriteAllText(script, reader.ReadToEnd(), new UTF8Encoding(true));
+            var info = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+                    "WindowsPowerShell", "v1.0", "powershell.exe"),
+                UseShellExecute = false, CreateNoWindow = true
+            };
+            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+                "-SeedCurrent", "-Product", InstalledProduct, "-AppId", InstalledAppId, "-SetupName", InstalledSetup,
+                "-Executable", InstalledExecutable, "-Version", version, "-TargetDirectory", AppContext.BaseDirectory,
+                "-SetupPath", source })
+                info.ArgumentList.Add(arg);
+            using var process = Process.Start(info);
+            // Keep the single-instance lease until this private helper exits:
+            // the helper checks existing admission evidence and never installs,
+            // launches or stops the app. Network calls have their own timeouts.
+            process?.WaitForExit();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            System.ComponentModel.Win32Exception or System.Security.SecurityException or JsonException or ArgumentException)
+        {
+            // A missing/unverified current installer must not fail the install.
+            // The subsequent update still requires a verified rollback pair.
+        }
+        finally
+        {
+            try
+            {
+                if (script is not null && File.Exists(script)) File.Delete(script);
+                if (work is not null && Directory.Exists(work)) Directory.Delete(work);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     public static async Task StartAsync(string product, string appId, string setup, string executable, Version version,
         IProgress<(long Bytes, long? Total)>? progress = null, string? preparedPath = null)
     {

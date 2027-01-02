@@ -41,6 +41,7 @@ Name: "{autoprograms}\NetPulse"; Filename: "{app}\NetPulse.App.exe"
 Name: "{autodesktop}\NetPulse"; Filename: "{app}\NetPulse.App.exe"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\NetPulse.App.exe"; Parameters: "--seed-installed-cache ""{srcexe}"""; Flags: runhidden waituntilterminated
 Filename: "{app}\NetPulse.App.exe"; Description: "{cm:LaunchProgram,NetPulse}"; Flags: nowait postinstall skipifsilent
 
 [Code]
