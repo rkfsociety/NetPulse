@@ -21,13 +21,34 @@ function Assert-Release($release, [string]$tag, [bool]$draft=$false) {
         throw 'Некорректный официальный релиз.'
     }
 }
-function Get-Asset($release, [string]$tag, [string]$name, [long]$limit) {
+function Assert-DraftIdentity($release, [string]$tag, [string]$draftId) {
+    Assert-Release $release $tag $true
+    if ($draftId -cnotmatch '^[1-9][0-9]*$' -or
+        ($release.id -isnot [int] -and $release.id -isnot [long]) -or
+        [string]$release.id -cne $draftId -or
+        $release.url -cne "https://api.github.com/repos/$repo/releases/$draftId") {
+        throw 'Некорректный ID черновика.'
+    }
+}
+function Get-Asset($release, [string]$tag, [string]$name, [long]$limit, [string]$draftId='') {
     $a = @($release.assets | Where-Object name -CEQ $name)
     if ($a.Count -ne 1 -or $a[0].name -isnot [string] -or
         $a[0].state -cne 'uploaded' -or
-        $a[0].browser_download_url -cne "https://github.com/$repo/releases/download/$tag/$name" -or
         ($a[0].size -isnot [int] -and $a[0].size -isnot [long]) -or [long]$a[0].size -lt 1 -or [long]$a[0].size -gt $limit -or
         $a[0].digest -isnot [string] -or $a[0].digest -cnotmatch '^sha256:[a-f0-9]{64}$') {
+        throw "Актив $tag/$name не подтверждён."
+    }
+    if ($draftId) {
+        # GitHub assigns a temporary untagged-* slug to draft browser URLs.
+        # Draft assets come from the authenticated exact numeric release ID;
+        # verify their distinct API identities, not a mutable browser alias.
+        Assert-DraftIdentity $release $tag $draftId
+        if (($a[0].id -isnot [int] -and $a[0].id -isnot [long]) -or
+            [long]$a[0].id -lt 1 -or
+            $a[0].url -cne "https://api.github.com/repos/$repo/releases/assets/$($a[0].id)") {
+            throw "Актив черновика $tag/$name не подтверждён."
+        }
+    } elseif ($a[0].browser_download_url -cne "https://github.com/$repo/releases/download/$tag/$name") {
         throw "Актив $tag/$name не подтверждён."
     }
     return $a[0]
@@ -123,6 +144,32 @@ if ($SelfTest) {
     $rejected=$false
     try { Get-ArchiveVersions $release | Out-Null } catch { $rejected=$true }
     if (!$rejected) { throw 'Неполная пара принята.' }
+    # Authenticated draft assets may use a temporary browser alias, but the
+    # published stable assets must still use the exact canonical version URL.
+    $draftId='123'; $draftAssetId=456
+    $draftAsset=[pscustomobject]@{name=$name;state='uploaded';size=64;digest="sha256:$hash";
+        id=$draftAssetId;url="https://api.github.com/repos/$repo/releases/assets/$draftAssetId";
+        browser_download_url="https://github.com/$repo/releases/download/untagged-9fc9165dc6d8f636df8b/$name"}
+    $draft=[pscustomobject]@{id=123;url="https://api.github.com/repos/$repo/releases/123";tag_name=$tag;
+        draft=$true;prerelease=$false;assets=@($draftAsset)}
+    if ((Get-Asset $draft $tag $name $maxSetup $draftId).id -ne $draftAssetId) { throw 'Проверенный актив черновика отклонён.' }
+    $rejected=$false
+    try { Get-Asset $draft $tag $name $maxSetup '124' | Out-Null } catch { $rejected=$true }
+    if (!$rejected) { throw 'Актив неверного черновика принят.' }
+    $draftAsset.url="https://api.github.com/repos/$repo/releases/assets/457"
+    $rejected=$false
+    try { Get-Asset $draft $tag $name $maxSetup $draftId | Out-Null } catch { $rejected=$true }
+    if (!$rejected) { throw 'Неверный ID API актива принят.' }
+    $draftAsset.url="https://api.github.com/repos/$repo/releases/assets/$draftAssetId"
+    $draft.draft=$false
+    $rejected=$false
+    try { Get-Asset $draft $tag $name $maxSetup | Out-Null } catch { $rejected=$true }
+    if (!$rejected) { throw 'Временная ссылка принята для публичного выпуска.' }
+    $draftAsset.browser_download_url="https://github.com/$repo/releases/download/$tag/$name"
+    Get-Asset $draft $tag $name $maxSetup | Out-Null
+    $rejected=$false
+    try { Get-Asset $draft $tag $name $maxSetup $draftId | Out-Null } catch { $rejected=$true }
+    if (!$rejected) { throw 'Публичный выпуск принят как черновик.' }
     $a.digest='invalid'
     $rejected=$false
     try { Get-Asset $release $tag $name $maxSetup | Out-Null } catch { $rejected=$true }
@@ -137,19 +184,21 @@ if (!(Test-Path -LiteralPath $dist -PathType Container)) { throw 'Пакет в�
 if ($VerifyDraft -and $VerifyPublished) { throw 'Проверка черновика и публикации взаимоисключающие.' }
 if ($VerifyDraft -or $VerifyPublished) {
     $tag="v$Version"
+    $draftId=''
     if ($VerifyDraft) {
         # The authenticated CLI resolves draft by tag; REST get-by-tag is
         # not relied on for a draft whose git tag may not yet exist.
         $view=Invoke-GhJson @('release','view',$tag,'--repo',$repo,'--json','apiUrl,isDraft,tagName,targetCommitish')
         $apiPrefix="https://api.github.com/repos/$repo/releases/"
-        if (!$view.isDraft -or $view.tagName -cne $tag -or $view.targetCommitish -cne $env:GITHUB_SHA -or
+        if ($view.isDraft -isnot [bool] -or !$view.isDraft -or $view.tagName -cne $tag -or $view.targetCommitish -cne $env:GITHUB_SHA -or
             $view.apiUrl -isnot [string] -or !$view.apiUrl.StartsWith($apiPrefix,[StringComparison]::Ordinal)) {
             throw 'Не удалось однозначно определить черновик выпуска.'
         }
         $releaseId=$view.apiUrl.Substring($apiPrefix.Length)
         if ($releaseId -cnotmatch '^[1-9][0-9]*$') { throw 'Некорректный ID черновика.' }
         $release=Invoke-GhJson @('api',"repos/$repo/releases/$releaseId")
-        Assert-Release $release $tag $true
+        Assert-DraftIdentity $release $tag $releaseId
+        $draftId=$releaseId
     } else {
         $release=Invoke-GhJson @('api',"repos/$repo/releases/tags/$tag")
         Assert-Release $release $tag
@@ -168,7 +217,7 @@ if ($VerifyDraft -or $VerifyPublished) {
     $allFiles=@(Get-ChildItem -LiteralPath $dist -File)
     if ($allFiles.Count -eq 0 -or @($release.assets).Count -ne $allFiles.Count) { throw 'Комплект активов выпуска неполон.' }
     foreach ($file in $allFiles) {
-        $asset=Get-Asset $release $tag $file.Name 2147483648L
+        $asset=Get-Asset $release $tag $file.Name 2147483648L $draftId
         Assert-LocalAsset $file.FullName $asset
     }
     $versions=@(Get-ArchiveVersions $release)
@@ -177,8 +226,8 @@ if ($VerifyDraft -or $VerifyPublished) {
     foreach ($old in $versions) {
         $name="$product-Setup-x64-rollback-$old.exe"
         $metadata="$product-rollback-$old.json"
-        $a=Get-Asset $release $tag $name $maxSetup
-        $m=Get-Asset $release $tag $metadata 8192
+        $a=Get-Asset $release $tag $name $maxSetup $draftId
+        $m=Get-Asset $release $tag $metadata 8192 $draftId
         Assert-LocalAsset (Join-Path $dist $name) $a
         Assert-LocalAsset (Join-Path $dist $metadata) $m
         $record=Read-Manifest (Join-Path $dist $metadata)
